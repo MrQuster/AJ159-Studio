@@ -22,17 +22,18 @@ MENU_INFO=Gio.DBusNodeInfo.new_for_xml(MENU_XML).interfaces[0]
 V=GLib.Variant
 
 def icon_pixels(path):
- sizes=[]
+ # A PNG and Pillow avoid depending on an installed SVG pixbuf loader on minimal Arch.
+ from pathlib import Path
+ from PIL import Image
+ png=Path(path).with_suffix('.png')
  try:
-  for n in (16,22,32):
-   p=GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path),n,n,True)
-   raw=bytes(p.get_pixels());w,h,ch,stride=p.get_width(),p.get_height(),p.get_n_channels(),p.get_rowstride();argb=bytearray()
-   for y in range(h):
-    for x in range(w):
-     i=y*stride+x*ch;argb.extend((raw[i+3] if ch==4 else 255,raw[i],raw[i+1],raw[i+2]))
-   sizes.append((w,h,bytes(argb)))
- except (GLib.Error,OSError,IndexError):pass
- return sizes
+  with Image.open(png) as src:base=src.convert('RGBA')
+ except (OSError,ValueError):return []
+ result=[]
+ for n in (16,22,32):
+  r,g,b,a=base.resize((n,n),Image.Resampling.LANCZOS).split()
+  result.append((n,n,Image.merge('RGBA',(a,r,g,b)).tobytes()))
+ return result
 
 def menu_properties(index,selected=()):
  p={0:{'children-display':V('s','submenu')},

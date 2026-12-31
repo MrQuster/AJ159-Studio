@@ -66,7 +66,7 @@ def open_http(url):
     valid_asset=re.fullmatch(re.escape(WEB)+r'/releases/download/v'+VER+
         r'/(?:SHA256SUMS|aj159-studio-'+VER+'-'+REV+r'-x86_64\.pkg\.tar\.zst)',url)
     if not (valid_api or valid_asset):raise UpdateError('Unexpected release URL')
-    request=Request(url,headers={'User-Agent':'AJ159-Studio-privileged-update/0.1.3',
+    request=Request(url,headers={'User-Agent':'AJ159-Studio-privileged-update/0.2.0',
                                   'Accept':'application/vnd.github+json' if valid_api else 'application/octet-stream'})
     # Disable caller proxy variables, credentials and cookie handlers. TLS uses
     # the installed OS certificate store after the privileged environment is reset.

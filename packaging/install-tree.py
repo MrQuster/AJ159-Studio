@@ -17,18 +17,21 @@ def wrapper(name,relative):
     out.write_text('#!/bin/sh\nset -eu\nself=$(/usr/bin/realpath -- "$0")\nusr=${self%/bin/*}\nexec /usr/bin/python3 -I -B "$usr/share/aj159-studio/launch.py" '+relative+' "$@"\n'); out.chmod(0o755)
 root='usr/share/aj159-studio/'
 put(a.binary,'usr/bin/aj159ctl',0o755)
-for f in ['aj159_studio.py','style.css','studio_model.py','app_updates.py','app_install.py','studio_tray.py','tray.svg','device.svg']:put(src/'ui'/f,root+'ui/'+f)
+for f in ['aj159_studio.py','style.css','studio_model.py','app_updates.py','app_install.py','studio_tray.py','safe_dialogs.py','tray.svg','device.svg','instrument.svg','app-icon.svg','tray.png','app-icon.png','instrument.png']:put(src/'ui'/f,root+'ui/'+f)
 put(src/'dock/aj159_dock.py',root+'dock/aj159_dock.py')
 put(src/'updater/aj159_update.py',root+'updater/aj159_update.py')
 put(src/'updater/root_update.py','usr/lib/aj159-studio/update-helper',0o755)
 put(src/'packaging/io.github.MrQuster.AJ159Studio.update.policy','usr/share/polkit-1/actions/io.github.MrQuster.AJ159Studio.update.policy')
+for scale in (16,24,32,48,64,128,256):
+    put(src/'packaging/icons'/f'{scale}.png', f'usr/share/icons/hicolor/{scale}x{scale}/apps/aj159-studio.png')
+put(src/'packaging/icons/aj159-studio-symbolic.svg','usr/share/icons/hicolor/scalable/apps/aj159-studio-symbolic.svg')
 put(src/'packaging/launch.py',root+'launch.py')
 put(src/'ui/device.svg','usr/share/icons/hicolor/scalable/apps/aj159-studio.svg')
 put(src/'packaging/aj159-studio.desktop','usr/share/applications/aj159-studio.desktop')
 put(src/'backend/udev/70-aj159-studio.rules','usr/lib/udev/rules.d/70-aj159-studio.rules')
 for n in ('README.md','README.ru.md','research/protocol/COMPATIBILITY.md','research/protocol/catalog_fixture.json'):
     put(src/n,'usr/share/doc/aj159-studio/'+Path(n).name)
-for n in ('docs/QA.md','docs/screenshot.png'):
+for n in ('docs/QA.md','docs/QA-0.2.md','docs/screenshot.png'):
     if (src/n).is_file():put(src/n,'usr/share/doc/aj159-studio/'+n)
 if (src/'LICENSE').is_file():put(src/'LICENSE','usr/share/licenses/aj159-studio/LICENSE.studio')
 for sub in ('backend','dock','updater','ui'):

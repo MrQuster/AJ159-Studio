@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """AJ159 Studio • Native GTK 3 shell. No shell commands and no automatic writes."""
 from __future__ import annotations
-import argparse, functools, importlib, json, os, shlex, shutil, subprocess, sys, tempfile, threading
+import argparse, importlib, json, os, shutil, stat, subprocess, sys, tempfile, threading
 from pathlib import Path
 from studio_model import (DEFAULT,RATES,BUTTONS,ACTIONS,KEYS,checked,save_profile,load_profiles,
                           cli,eligible_devices,read_device,write_setting,sync_clock,node,dock_status,probe_receiver,reconnect_delay,load_tray_preference,save_tray_preference)
 import app_updates
 import app_install
 BASE=Path(__file__).resolve().parent
-PAGES=(('overview','Обзор','input-mouse-symbolic'),('sensor','Сенсор','preferences-system-symbolic'),
-       ('buttons','Кнопки и макрос','input-keyboard-symbolic'),('profiles','Профили','folder-symbolic'),
-       ('dock','Док и экран','video-display-symbolic'),('firmware','Прошивки','changes-prevent-symbolic'),('updates','Обновления','software-update-available-symbolic'))
+PAGES=(('overview','Обзор','input-mouse-symbolic'),('sensor','Сенсор','input-gaming-symbolic'),
+       ('dock','Док и экран','video-display-symbolic'),('buttons','Назначения','input-keyboard-symbolic'),
+       ('profiles','Профили','folder-symbolic'),('firmware','Диагностика','dialog-information-symbolic'),('updates','Обновления','software-update-available-symbolic'))
 NAMES={'middle':'Колесо (нажатие)','back':'Боковая · назад','forward':'Боковая · вперёд'}
 LABELS={'default':'По умолчанию','middle':'Средний клик','back':'Назад','forward':'Вперёд','dpi_cycle':'Следующий DPI','macro':'Локальный макрос'}
 def arguments(argv=None):
@@ -65,10 +65,170 @@ def combo(items,current=None):
     return c
 def clear(w):
     for child in w.get_children(): w.remove(child)
+def prepare_dock_asset(path,tmp,dock):
+    """Pin the file selected in the chooser for preview, offline validation and later upload.
+
+    GIF is a display preview only; photos retain their original RGB information for
+    the dock's RGB565 conversion. An edited external path never changes a pending send.
+    """
+    directory=Path(tempfile.mkdtemp(dir=tmp,prefix='media-'))
+    try:
+        source=directory/'source';preview=directory/'preview.gif'
+        # O_NONBLOCK prevents a special-file chooser input from stalling the worker.
+        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NONBLOCK),'rb') as src:
+            st=os.fstat(src.fileno())
+            if not stat.S_ISREG(st.st_mode) or not 0<st.st_size<=dock.MAX_FILE:
+                raise ValueError('Нужен обычный файл размером до 32 МиБ.')
+            with source.open('xb') as out:
+                left=dock.MAX_FILE
+                while True:
+                    data=src.read(min(1024*1024,left+1))
+                    if not data:break
+                    if len(data)>left:raise ValueError('Файл превышает 32 МиБ.')
+                    out.write(data);left-=len(data)
+        info=dock.prepare_media(source,preview)
+        try:dock.simulate_transfer(source,slot=1)
+        except ValueError as e:
+            msg=str(e)
+            if 'max 20' in msg:info['can_adapt']=True;msg='Для дока сократи анимацию до 20 кадров.'
+            elif 'delay' in msg:info['can_adapt']=True;msg='Для дока средняя длительность кадра должна быть не больше 255 мс.'
+            elif 'black' in msg:msg='Полностью чёрное изображение не содержит области для передачи.'
+            info['transfer_error']='Только предпросмотр. '+msg
+        return str(directory),str(source),str(preview),info
+    except BaseException:
+        shutil.rmtree(directory,ignore_errors=True);raise
+def adapt_dock_animation(preview,tmp,dock):
+    """Build an explicitly requested, reduced copy; still run the ordinary preflight.
+
+    Work on the already normalized 128px preview, not the external source path.
+    Keep the endpoints and distribute frame selection over the whole clip. Delays
+    may shorten to the device field limit. Never send or modify the original.
+    """
+    from PIL import Image
+    with tempfile.TemporaryDirectory(dir=tmp,prefix='reduce-') as stage:
+        clip=Path(stage)/'adapted.gif'
+        with Image.open(preview,formats=('GIF',)) as im:
+            total=im.n_frames
+            if im.size!=(128,128) or not 2<=total<=dock.MAX_FRAMES:raise ValueError('Для адаптации нужен сохранённый предпросмотр анимации.')
+            count=min(total,dock.MAX_TRACE_FRAMES)
+            picks=[round(i*(total-1)/(count-1)) for i in range(count)]
+            frames=[];delays=[];loop=im.info.get('loop')
+            for i in range(total):
+                im.seek(i)
+                if i in picks:
+                    frames.append(im.convert('RGB'));delays.append(0)
+                delays[-1]+=max(10,int(im.info.get('duration',100) or 100))
+            durations=[min(250,max(10,round(ms/10)*10)) for ms in delays]
+            kwargs={'loop':loop} if loop is not None else {}
+            frames[0].save(clip,format='GIF',save_all=True,append_images=frames[1:],duration=durations,disposal=1,**kwargs)
+        result=prepare_dock_asset(clip,tmp,dock)
+        if result[3].get('transfer_error'):
+            shutil.rmtree(result[0],ignore_errors=True);raise ValueError('Не удалось адаптировать файл. Попробуй более короткую анимацию.')
+        result[3]['adapted_from']=total
+        return result
+def load_dock_preview(path):
+    """Decode *our prepared* 128×128 GIF, never the full-resolution selected file.
+    No GTK loader subprocess is involved; cap decoded RGB pixels at 5.625 MiB.
+    """
+    from PIL import Image
+    frames=[]
+    with Image.open(path,formats=('GIF',)) as im:
+        if im.size!=(128,128):raise ValueError('Неожиданный размер предпросмотра.')
+        loop=im.info.get('loop')
+        for i in range(121):
+            try:im.seek(i)
+            except EOFError:break
+            if i==120 or im.size!=(128,128):raise ValueError('Предпросмотр превышает лимит.')
+            rgb=im.convert('RGB')
+            pixels=GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgb.tobytes()),GdkPixbuf.Colorspace.RGB,False,8,128,128,384)
+            frames.append((pixels,max(10,min(655350,int(im.info.get('duration') or 100)))))
+    if not frames:raise ValueError('Пустой предпросмотр.')
+    return frames,(None if loop==0 else min(65536,1+(loop or 0)))
+
+def visible_dock_preview(frames,plays):
+    """Run frame updates only for a mapped widget; immediately cancel on unmap.
+    Widgets can be replaced when the device refreshes. Keep no timer referencing
+    an old page, hidden window or finished application.
+    """
+    widget=Gtk.Image.new_from_pixbuf(frames[0][0]);widget.get_accessible().set_name('Предпросмотр экрана дока')
+    if len(frames)==1:return widget
+    # GObject weak reference follows the native widget even if PyGObject
+    # temporarily releases the Python wrapper while it is owned by GTK.
+    ref=widget.weak_ref()
+    state={'idx':0,'passes':0,'timer':0,'finished':False}
+    def stop(*_):
+        timer=state['timer'];state['timer']=0
+        if timer:GLib.source_remove(timer)
+    def schedule(*_):
+        w=ref()
+        if w is not None and w.get_mapped() and not state['finished'] and not state['timer']:
+            state['timer']=GLib.timeout_add(frames[state['idx']][1],tick)
+    def tick():
+        state['timer']=0;w=ref()
+        if w is None or not w.get_mapped():return False
+        i=state['idx']+1
+        if i==len(frames):
+            state['passes']+=1
+            if plays is not None and state['passes']>=plays:
+                state['finished']=True;return False
+            i=0
+        state['idx']=i;w.set_from_pixbuf(frames[i][0]);schedule();return False
+    widget.connect('map',schedule);widget.connect('unmap',stop);widget.connect('destroy',stop)
+    return widget
+
+
+def shell_icon(kind, size):
+    """Original instrument-glyph set. Render to memory without theme/loader services."""
+    from PIL import Image,ImageDraw
+    scale=4; im=Image.new('RGBA',(24*scale,24*scale));d=ImageDraw.Draw(im)
+    ink=(193,203,215,255);accent=(235,181,104,255)
+    def pts(values):return tuple(round(v*scale) for v in values)
+    def line(v,color=ink,w=1.6):d.line(pts(v),fill=color,width=round(w*scale),joint='curve')
+    def box(v,r=2):d.rounded_rectangle(pts(v),radius=round(r*scale),outline=ink,width=round(1.6*scale))
+    def dot(v,c=accent):d.ellipse(pts(v),fill=c)
+    if kind=='input-mouse-symbolic':
+        box((6.4,2,17.6,22),5.2);line((12,3,12,11),accent)
+    elif kind=='input-gaming-symbolic':
+        d.ellipse(pts((4,4,20,20)),outline=ink,width=round(1.6*scale));dot((10,10,14,14));line((12,1,12,5));line((19,12,23,12));line((12,19,12,23));line((1,12,5,12))
+    elif kind=='video-display-symbolic':
+        box((2,4,22,18));line((8,21,16,21));line((12,18,12,21));line((5,14,8,10,11,12,14,8,19,9),accent,1.2)
+    elif kind=='input-keyboard-symbolic':
+        box((1,5,23,19));line((4,9,8,9));line((10,9,14,9));line((16,9,20,9));line((4,13,7,13));line((9,13,19,13),accent)
+    elif kind=='folder-symbolic':
+        line((2,18,2,5,9,5,12,8,21,8,21,18,2,18));line((6,13,16,13),accent)
+    elif kind=='software-update-available-symbolic':
+        line((12,2,12,14),accent);line((7,10,12,15,17,10),accent);line((3,15,3,20,21,20,21,15))
+    elif kind=='image-x-generic-symbolic':
+        box((2,3,22,21));dot((6,7,9,10));line((3,18,9,13,13,16,17,11,21,15))
+    else:
+        d.ellipse(pts((3,3,21,21)),outline=ink,width=round(1.6*scale));line((12,11,12,17),accent);dot((11,7,13,9))
+    n=40 if size==Gtk.IconSize.DIALOG else 24 if size==Gtk.IconSize.LARGE_TOOLBAR else 16
+    im=im.resize((n,n),Image.Resampling.LANCZOS)
+    px=GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(im.tobytes()),GdkPixbuf.Colorspace.RGB,True,8,n,n,n*4)
+    return Gtk.Image.new_from_pixbuf(px)
+
+def integer_field(low,high,step,initial,title):
+    # GTK's stock spin CSS uses icon-theme loader requests even on a purely
+    # numerical control. Use a native, accessible editable field; ↑/↓ step.
+    e=Gtk.Entry();e.set_input_purpose(Gtk.InputPurpose.DIGITS);e.set_width_chars(len(str(high))+1)
+    e.set_max_length(len(str(high)));e.set_text(str(initial));e.get_accessible().set_name(title)
+    e.set_tooltip_text(f'{low}–{high}, шаг {step}. Стрелки вверх и вниз меняют значение.')
+    def value():
+        t=e.get_text().strip()
+        if not t.isascii() or not t.isdecimal():return None
+        n=int(t)
+        return n if low<=n<=high and (n-low)%step==0 else None
+    def key(_,event):
+        if event.keyval not in (Gdk.KEY_Up,Gdk.KEY_Down):return False
+        n=value();n=initial if n is None else n
+        e.set_text(str(max(low,min(high,n+(step if event.keyval==Gdk.KEY_Up else -step)))));return True
+    e.connect('key-press-event',key)
+    return e,value
+
 class Studio:
     def __init__(self,sim=False):
-        self.win=Gtk.Window(title='AJ159 Studio'); self.win.set_default_size(930,665)
-        self.win.set_size_request(700,480); self.win.connect('destroy',self.close); self.win.connect('delete-event',self.before_close)
+        self.win=Gtk.Window(title='AJ159 Studio'); self.win.set_default_size(1020,710); self.win.set_icon(self.art('app-icon.svg',64,64).get_pixbuf())
+        self.win.set_size_request(680,460); self.win.connect('destroy',self.close); self.win.connect('delete-event',self.before_close)
         self.mode='demo' if sim else 'live'; self.active=None; self.busy=False; self.closed=False
         self.simulation_instance=sim; self.application=None; self.tray=None; self.tray_ready=False; self.hidden=False; self.exiting=False; self.worker=None
         self.hide_on_close=True
@@ -80,23 +240,48 @@ class Studio:
         self.app_release=None;self.update_message='Проверка не выполнялась.'
         self.update_running=False;self.restart_required=False;self.update_success=False;self.update_stage='';self.update_fraction=None;self.update_pulse_id=None;self.progress_widget=None;self.update_progress_label=None
         self.draft=checked(DEFAULT); self.profile='Новый профиль'; self.valid_profiles={}
-        self.image_source=None; self.media=None; self.media_info=None; self.tmp=tempfile.TemporaryDirectory(prefix='aj159-ui-')
-        self.fw={}; self.message='Деморежим: образец, без записи на USB.' if sim else 'Для чтения настроек выбери приёмник.'
+        self.image_source=None; self.media=None; self.media_payload=None; self.media_dir=None; self.media_info=None; self.tmp=tempfile.TemporaryDirectory(prefix='aj159-ui-')
+        self.fw={}; self.message='Можно менять параметры примера. Устройство не используется.' if sim else 'Поиск совместимого USB-приёмника…'
         self.simstate=dict(dpi=1200,dpi_y=1200,active_slot=2,rate_hz=1000,profile=1,battery_pct=73,mode='simulated',lod=0,angle=0,debounce=4,ripple=0)
         if sim:self.draft['dpi']=self.simstate['dpi']
-        root=cls(box(True,0),'bg'); self.win.add(root); body=add(root,box(False,0),True)
-        rail=cls(box(True,10),'rail'); rail.set_size_request(180,-1); add(body,rail)
-        add(rail,text('AJ159 Studio','brand')); add(rail,text('Настройка AJ159 Apex','fine')); add(rail,Gtk.Separator())
+        root=cls(box(True,0),'bg'); self.win.add(root)
+        body=add(root,box(False,0),True)
+        rail=add(body,cls(box(True,0),'rail')); rail.set_size_request(163,-1)
+        brand=add(rail,cls(box(False,9),'brand-row'))
+        brand_image=self.art('app-icon.svg',37,37)
+        if not brand_image:brand_image=shell_icon('input-mouse-symbolic',Gtk.IconSize.LARGE_TOOLBAR)
+        add(brand,brand_image); lockup=add(brand,box(True,1))
+        add(lockup,text('AJ159','brand'));add(lockup,text('STUDIO','wordmark'))
         self.menu={}
         for k,t,i in PAGES:
-            b=Gtk.Button(); layout=box(False,9); add(layout,Gtk.Image.new_from_icon_name(i,Gtk.IconSize.MENU)); add(layout,text(t))
-            b.add(layout); b.connect('clicked',lambda _,name=k:self.navigate(name)); add(rail,cls(b,'nav')); self.menu[k]=b
-        add(rail,box(),True); add(rail,Gtk.Separator()); add(rail,text('Режим работы','fine'))
-        self.mode_btn=add(rail,button('Деморежим',self.toggle_mode))
-        self.auto_btn=add(rail,button('Автоподключение',self.toggle_auto))
-        sc=Gtk.ScrolledWindow(); sc.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC); add(body,sc,True)
-        self.content=box(True,15); self.content.set_border_width(22); sc.add(self.content)
-        self.status=add(root,cls(text(self.message,wrap=True),'status')); self.refresh()
+            label={'overview':'УСТРОЙСТВО','buttons':'БИБЛИОТЕКА','firmware':'ПРИЛОЖЕНИЕ'}.get(k)
+            if label:add(rail,cls(text(label),'rail-group'))
+            b=Gtk.Button(); layout=box(False,11); icon=shell_icon(i,Gtk.IconSize.MENU)
+            add(layout,icon); add(layout,text(t)); b.add(layout); b.get_accessible().set_name(t)
+            b.connect('clicked',lambda _,name=k:self.navigate(name));add(rail,cls(b,'nav'));self.menu[k]=b
+        add(rail,box(),True)
+        options=Gtk.MenuButton(); options.set_label('Параметры  ▾')
+        options.get_accessible().set_name('Меню приложения');add(rail,cls(options,'options'))
+        pop=Gtk.Popover.new(options);prefs=cls(box(True,5),'pop-panel');pop.add(prefs)
+        def close_pop(fn):
+            def call():
+                pop.popdown();fn()
+            return call
+        self.mode_btn=add(prefs,button('Деморежим',close_pop(self.toggle_mode)))
+        self.auto_btn=add(prefs,button('Автоподключение',close_pop(self.toggle_auto)))
+        add(prefs,button('Поведение окна…',close_pop(self.settings_dialog)))
+        add(prefs,Gtk.Separator());add(prefs,button('Выйти полностью',close_pop(self.request_exit)))
+        prefs.show_all();options.set_popover(pop)
+        workspace=add(body,box(True,0),True)
+        toolbar=add(workspace,cls(box(False,8),'toolbar'))
+        add(toolbar,text('AJ159 APEX','product-code'));add(toolbar,text('/','slash'))
+        self.location=add(toolbar,text('Обзор','location'),True)
+        self.indicator=add(toolbar,text('','link-state'))
+        self.scroll=Gtk.ScrolledWindow();self.scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC);add(workspace,self.scroll,True)
+        self.content=box(True,16); self.content.set_border_width(22);self.scroll.add(self.content)
+        bar=add(workspace,cls(box(False,9),'footer'))
+        add(bar,shell_icon('dialog-information-symbolic',Gtk.IconSize.MENU))
+        self.status=add(bar,text(self.message,'status',True),True); self.refresh()
         if not sim:self.schedule_auto(150)
     def start_tray(self):
         if self.closed or self.exiting or self.tray is not None:return
@@ -178,7 +363,22 @@ class Studio:
                 return False
             GLib.idle_add(finish)
         self.worker=threading.Thread(target=run,daemon=False);self.worker.start()
-    def navigate(self,p): self.page=p; self.refresh()
+    def navigate(self,p):
+        if p not in self.menu or ((self.update_running or self.restart_required) and p!='updates'):return
+        self.page=p;self.refresh();self.scroll.get_vadjustment().set_value(0)
+    @staticmethod
+    def art(name,width,height):
+        try:
+            pix=GdkPixbuf.Pixbuf.new_from_file_at_scale(str(BASE/name),width,height,True)
+            img=Gtk.Image.new_from_pixbuf(pix);return img
+        except (GLib.Error,OSError):
+            try:
+                from PIL import Image
+                with Image.open((BASE/name).with_suffix('.png')) as src: image=src.convert('RGBA')
+                image.thumbnail((width,height),Image.Resampling.LANCZOS)
+                pix=GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(image.tobytes()),GdkPixbuf.Colorspace.RGB,True,8,image.width,image.height,image.width*4)
+                return Gtk.Image.new_from_pixbuf(pix)
+            except (ValueError,OSError,GLib.Error):return None
     def cancel_poll(self):
         if self.poll_id is not None:
             GLib.source_remove(self.poll_id); self.poll_id=None
@@ -269,13 +469,8 @@ class Studio:
             if field=='dpi':self.simstate['dpi_y']=val
             self.notice(f'В примере установлено {val}. На устройство ничего не отправлялось.'); self.refresh(); return
         if not self.live:return
-        dlg=Gtk.MessageDialog(transient_for=self.win,modal=True,message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE,text=f'Изменить {name} на {val}?')
-        dlg.format_secondary_text(f'Устройство: {self.path}. '+('В активной ступени изменятся обе оси X и Y.' if field=='dpi' else 'Изменится одна настройка активного профиля.')+' Остальные настройки черновика не отправляются.')
-        dlg.add_button('Отмена',Gtk.ResponseType.CANCEL); dlg.add_button('Записать',Gtk.ResponseType.YES); dlg.set_default_response(Gtk.ResponseType.CANCEL)
-        self.dialog_depth+=1
-        try:result=dlg.run()
-        finally:self.dialog_depth-=1;dlg.destroy()
-        if result!=Gtk.ResponseType.YES or self.busy:return
+        detail=f'Устройство: {self.path}. '+('В активной ступени изменятся обе оси X и Y.' if field=='dpi' else 'Изменится одна настройка активного профиля.')+' Остальные настройки черновика не отправляются.'
+        if not self.confirm(f'Изменить {name} на {val}?',detail) or self.busy:return
         path=self.path; prior=self.state
         def done(res,err):
             if path!=self.path:return
@@ -294,57 +489,72 @@ class Studio:
             else:b.get_style_context().remove_class('active')
         self.mode_btn.set_label('Демо · без USB' if self.simulation_instance else ('Выйти из демо' if self.mode=='demo' else 'Деморежим'));self.mode_btn.set_sensitive(not self.simulation_instance and not self.busy and not self.update_running and not self.restart_required)
         self.auto_btn.set_label('Автоподкл.: вкл.' if self.auto_enabled else 'Автоподкл.: выкл.');self.auto_btn.set_sensitive(self.mode=='live' and not self.busy and not self.update_running and not self.restart_required)
-        heading=add(self.content,box(False,9)); add(heading,text('Устройства  /  AJ159 Apex','muted'),True)
-        badge=cls(text('Демо · без USB' if self.mode=='demo' else ('Мышь и док' if self.live and self.dock_live else ('Мышь подключена' if self.live else ('Док подключён' if self.dock_live else 'Не подключено')))),'chip')
-        if not (self.live or self.dock_live):cls(badge,'warn')
-        add(heading,badge);add(heading,button('Окно',self.settings_dialog));add(heading,button('Выйти полностью',self.request_exit))
+        self.location.set_text(next(label for name,label,_ in PAGES if name==self.page))
+        name=('Деморежим' if self.mode=='demo' else
+              'Мышь и док подключены' if self.live and self.dock_live else 'Мышь подключена' if self.live else
+              'Док подключён' if self.dock_live else 'Нет соединения')
+        self.indicator.set_text('●  '+name);context=self.indicator.get_style_context()
+        for state in ('sim','online','offline'): context.remove_class(state)
+        context.add_class('sim' if self.mode=='demo' else 'online' if self.live or self.dock_live else 'offline')
         getattr(self,'show_'+self.page)(); self.content.show_all()
     def heading(self,title,subtitle):
-        group=add(self.content,box(True,4)); add(group,text(title,'title')); add(group,text(subtitle,'muted',True))
+        group=add(self.content,box(True,5));add(group,text(title,'title',True));add(group,text(subtitle,'muted',True))
     def panel(self,title=None,note=None):
-        p=add(self.content,cls(box(True,9),'panel'))
-        if title:add(p,text(title,'subhead'))
+        p=add(self.content,cls(box(True,8),'panel'))
+        if title:add(p,text(title,'subhead',True))
         if note:add(p,text(note,'muted',True))
         return p
     def line(self,p,label,w,desc=None):
-        r=add(p,box(False,10)); col=add(r,box(True,3),True); add(col,text(label))
+        r=add(p,cls(box(False,12),'row-item'));col=add(r,box(True,3),True);add(col,text(label,'field',True))
         if desc:add(col,text(desc,'fine',True))
-        add(r,w); return r
+        add(r,w);return r
     def show_overview(self):
         read=self.simstate if self.mode=='demo' else (self.state or {})
-        hero=add(self.content,cls(box(False,12),'hero')); ht=add(hero,box(True,5),True)
-        add(ht,text('AJ159 Apex','title'))
-        add(ht,text('Мышь и док-станция 8K','muted'))
-        scope='Демонстрационные данные' if self.mode=='demo' else (self.path if self.path else 'Приёмник не выбран')
-        add(ht,text(scope,'fine'))
-        if (BASE/'device.svg').exists():
-            try:
-                img=Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(str(BASE/'device.svg'),190,99,True)); add(hero,img)
-            except GLib.Error: pass
-        row=add(self.content,box(False,9))
-        for key,title,suffix in [('dpi','Чувствительность',' DPI'),('rate_hz','Частота опроса',' Гц'),('battery_pct','Заряд мыши',' %')]:
-            q=add(row,cls(box(True,7),'panel'),True)
-            add(q,text(title,'muted')); v=read.get(key); add(q,text('—' if v is None else f'{v}{suffix}','metric'))
-        p=self.panel('Активные настройки')
-        self.line(p,'Профиль',text(str(read.get('profile','—')),'mono'))
-        add(p,Gtk.Separator())
-        slot=read.get('active_slot'); axes=str(read.get('dpi','—'))+' / '+str(read.get('dpi_y','—'))
-        self.line(p,'Ступень DPI',text(str(slot+1) if type(slot) is int else '—','mono'))
-        self.line(p,'Оси X / Y',text(axes,'mono'))
-        actions=add(p,box(False,8)); add(actions,button('Настроить сенсор',lambda:self.navigate('sensor'),'accent')); add(actions,button('Экран дока',lambda:self.navigate('dock')))
-        p=self.panel('Приёмник')
-        if self.mode=='demo':
-            add(p,text('Виртуальное подключение. USB не используется.','muted',True))
+        self.heading('AJ159 Apex','Мышь и док-станция')
+        deck=add(self.content,cls(box(False,16),'deck'))
+        plate=add(deck,cls(box(True,3),'plate'),True)
+        add(plate,text('AJAZZ   /   APEX','figure-id'))
+        illustration=self.art('instrument.svg',280,159)
+        if illustration:
+            illustration.get_accessible().set_name('Иллюстрация: мышь AJ159 Apex и док-станция')
+            add(plate,illustration,True)
         else:
-            r=add(p,box(False,7))
+            add(plate,shell_icon('input-mouse-symbolic',Gtk.IconSize.DIALOG),True)
+        readout=add(deck,cls(box(True,0),'readout'),True)
+        add(readout,text('ПОКАЗАТЕЛИ','eyebrow'))
+        for key,label,unit in [('dpi','Чувствительность','DPI'),('rate_hz','Частота опроса','Гц'),('battery_pct','Заряд мыши','%')]:
+            r=add(readout,cls(box(False,8),'reading'));add(r,text(label,'fine'),True)
+            v=read.get(key);add(r,text('—' if v is None else f'{v} {unit}','value'))
+        p=self.panel('Активный профиль')
+        slot=read.get('active_slot')
+        data=[('Профиль мыши',read.get('profile')),('Ступень DPI',slot+1 if type(slot) is int else None),
+              ('Оси X / Y',f"{read['dpi']} / {read['dpi_y']}" if read.get('dpi') is not None and read.get('dpi_y') is not None else None)]
+        stats=add(p,box(False,10));stats.set_homogeneous(True)
+        for label,v in data:
+            vbox=add(stats,box(True,4),True);add(vbox,text(label,'fine',True));add(vbox,text('—' if v is None else str(v),'metric'))
+        actions=add(p,box(False,7));add(actions,button('Настроить сенсор',lambda:self.navigate('sensor'),'accent'));add(actions,button('Экран дока',lambda:self.navigate('dock')))
+        p=self.panel('Подключение')
+        if self.mode=='demo':
+            add(p,text('Демонстрационный приёмник. Реальные показатели появятся при подключении совместимого устройства.','muted',True))
+        else:
             cb=combo([(d['path'],d['path']+' · '+str(d['pid'])+' / '+str(d['revision'])) for d in self.nodes],self.path)
-            cb.connect('changed',self.toggle_device); add(r,cb,True); add(r,button('Обновить',self.discover)); add(r,button('Отключить' if (self.live or self.dock_live) else 'Подключить',self.disconnect if (self.live or self.dock_live) else (self.connect if self.path else None),'accent'))
+            cb.get_accessible().set_name('USB-приёмник');cb.connect('changed',self.toggle_device)
+            if self.nodes:add(p,cb)
+            else:add(p,text('Подключи приёмник по USB. При нескольких устройствах появится список для выбора.','muted',True))
+            r=add(p,box(False,8));add(r,button('Найти приёмник',self.discover))
+            if self.live or self.dock_live:add(r,button('Отключить',self.disconnect))
+            elif self.path:add(r,button('Подключить',self.connect,'accent'))
     def show_sensor(self):
-        self.heading('Сенсор','Настройки изменяются только после подтверждения.')
+        self.heading('Сенсор','Измени нужный параметр. Остальные настройки останутся без изменений.')
         p=self.panel('Чувствительность и опрос')
         read=self.simstate if self.mode=='demo' else (self.state or {})
-        spin=Gtk.SpinButton.new_with_range(50,42000,50); spin.set_numeric(True); spin.set_value(self.draft['dpi'])
-        spin.connect('value-changed',lambda w:self.draft.update(dpi=w.get_value_as_int()))
+        spin,dpi_value=integer_field(50,42000,50,self.draft['dpi'],'DPI')
+        def apply_field(key):
+            if key=='dpi':
+                n=dpi_value()
+                if n is None:self.notice('DPI: введи число от 50 до 42000 с шагом 50.');return
+                self.draft['dpi']=n
+            self.apply(key)
         rate=combo([(n,f'{n} Гц') for n in RATES],self.draft['rate'])
         rate.connect('changed',lambda q:self.draft.update(rate=int(q.get_active_id())) if q.get_active_id() else None)
         for key,title,w,actual,desc in [
@@ -352,46 +562,57 @@ class Studio:
             ('rate','Частота опроса',rate,read.get('rate_hz'),'125 Гц – 8000 Гц')]:
             hint='Сейчас: '+(str(actual)+(' Гц' if key=='rate' else ' DPI') if actual is not None else 'не прочитано')
             group=box(False,6); add(group,w)
-            action=button('В демо' if self.mode=='demo' else 'Применить',lambda k=key:self.apply(k),'accent')
+            action=button('В демо' if self.mode=='demo' else 'Применить',lambda k=key:apply_field(k),'accent' if key=='dpi' else None)
+            action.get_accessible().set_name('Применить: '+title);w.get_accessible().set_name(title)
             action.set_sensitive(self.mode=='demo' or self.live); add(group,action)
             self.line(p,title,group,hint+' · '+desc)
             if key=='dpi':add(p,Gtk.Separator())
-        q=self.panel('Расширенные параметры')
+        q=self.panel('Трекинг и отклик')
         for key,label,opts in [
-            ('lod','LOD (высота отрыва)',[(0,'Низкая'),(1,'Средняя'),(2,'Высокая')]),
+            ('lod','Высота отрыва · LOD',[(0,'Низкая'),(1,'Средняя'),(2,'Высокая')]),
             ('angle','Коррекция угла',[(0,'Выкл.'),(1,'Вкл.')]),
-            ('debounce','Антидребезг',[(n,f'{n} мс') for n in range(2,11)]),
-            ('ripple','Сглаживание',[(0,'Выкл.'),(1,'Вкл.')])]:
+            ('debounce','Антидребезг кнопок',[(n,f'{n} мс') for n in range(2,11)]),
+            ('ripple','Сглаживание сенсора',[(0,'Выкл.'),(1,'Вкл.')])]:
             actual=read.get(key); names=dict(opts)
             if type(actual) is int and actual in names and (self.live or self.mode=='demo'):
                 c=combo(opts,actual); row=box(False,6);add(row,c)
-                add(row,button('В демо' if self.mode=='demo' else 'Применить',lambda k=key,w=c:self.apply(k,int(w.get_active_id())),'accent'))
+                c.get_accessible().set_name(label)
+                action=add(row,button('В демо' if self.mode=='demo' else 'Применить',lambda k=key,w=c:self.apply(k,int(w.get_active_id()))))
+                action.get_accessible().set_name('Применить: '+label)
                 self.line(q,label,row,'Сейчас: '+names[actual])
             else:self.line(q,label,text('Не подтверждено','muted'))
-        self.line(q,'Режим энергопотребления',text('Недоступно','muted'))
+        self.line(q,'Энергопотребление',text('Не поддерживается','muted'))
     def show_buttons(self):
-        self.heading('Кнопки и макрос','Локальный редактор. Запись на мышь недоступна.')
-        p=self.panel('Назначения')
+        self.heading('Назначения','Черновик на компьютере. Назначения и макросы не записываются в мышь.')
+        p=self.panel('Колесо и боковые кнопки')
         for key in BUTTONS:
-            c=combo([(k,LABELS[k]) for k in ACTIONS],self.draft['mapping'][key]); self.line(p,NAMES[key],c)
+            c=combo([(k,LABELS[k]) for k in ACTIONS],self.draft['mapping'][key]); c.get_accessible().set_name(NAMES[key]);self.line(p,NAMES[key],c)
             c.connect('changed',lambda w,k=key:self.draft['mapping'].update({k:w.get_active_id()}) if w.get_active_id() else None)
         p=self.panel('Макрос','Каждый шаг: нажать и отпустить клавишу, затем выдержать паузу.')
-        self.macro_rows=add(p,box(True,4)); self.render_steps()
-        entry=add(p,box(False,6)); key=add(entry,combo([(k,k) for k in KEYS],'A')); pause=Gtk.SpinButton.new_with_range(0,5000,10); pause.set_value(50); add(entry,pause); add(entry,text('мс','fine'))
+        self.macro_rows=add(p,box(True,3));self.render_steps()
+        entry=add(p,box(False,7));key=add(entry,combo([(k,k) for k in KEYS],'A'));key.get_accessible().set_name('Клавиша макроса')
+        pause,pause_value=integer_field(0,5000,10,50,'Пауза после шага, мс');add(entry,pause);add(entry,text('мс','fine'))
         def append():
-            if len(self.draft['macro'])>=64:self.notice('Лимит: 64 шага.'); return
-            self.draft['macro'].append([key.get_active_id(),pause.get_value_as_int()]); self.render_steps()
-        add(entry,button('Добавить шаг',append)); add(entry,button('Убрать последний',lambda:(self.draft['macro'].pop(),self.render_steps()) if self.draft['macro'] else None))
+            if len(self.draft['macro'])>=64:self.notice('Лимит: 64 шага.');return
+            n=pause_value()
+            if n is None:self.notice('Пауза: введи от 0 до 5000 мс с шагом 10.');return
+            self.draft['macro'].append([key.get_active_id(),n]);self.render_steps()
+        add(entry,button('Добавить шаг',append))
+        add(p,button('К сохранению профиля',lambda:self.navigate('profiles'))).set_halign(Gtk.Align.START)
     def render_steps(self):
         clear(self.macro_rows)
-        if self.draft['macro']:
-            add(self.macro_rows,text('   ·   '.join(f'{i+1}. {k} / {n} мс' for i,(k,n) in enumerate(self.draft['macro'])),wrap=True))
-        else:add(self.macro_rows,text('Нет шагов','fine'))
+        def remove_step(i):
+            if 0<=i<len(self.draft['macro']):self.draft['macro'].pop(i);self.render_steps()
+        for i,(key,delay) in enumerate(self.draft['macro']):
+            row=add(self.macro_rows,cls(box(False,9),'step'))
+            add(row,text(f'{i+1:02d}','fine'));add(row,text(key,'mono'),True);add(row,text(f'{delay} мс','fine'))
+            remove=button('Убрать',lambda ix=i:remove_step(ix));remove.get_accessible().set_name(f'Убрать шаг {i+1}');add(row,remove)
+        if not self.draft['macro']:add(self.macro_rows,text('Шагов пока нет. Выбери клавишу и задержку ниже.','fine',True))
         self.macro_rows.show_all()
     def show_profiles(self):
-        self.heading('Профили','Локальные профили. Загрузка не меняет настройки мыши.')
+        self.heading('Профили','Пресеты хранятся на этом компьютере. Загрузка заполняет редактор, но не меняет настройки мыши.')
         p=self.panel('Сохранить текущий черновик')
-        name=Gtk.Entry(); name.set_text(self.profile); name.set_max_length(48); name.set_placeholder_text('Имя профиля'); add(p,name)
+        name=Gtk.Entry();name.get_accessible().set_name('Имя локального профиля'); name.set_text(self.profile); name.set_max_length(48); name.set_placeholder_text('Имя профиля'); add(p,name)
         def save():
             try:
                 nameval=name.get_text().strip()
@@ -400,56 +621,86 @@ class Studio:
             except (OSError,ValueError) as e:self.notice('Не удалось сохранить: '+str(e))
         self.line(p,'DPI / частота',text(f"{self.draft['dpi']}   /   {self.draft['rate']} Гц",'mono'))
         self.line(p,'Цвет подсветки (локальный)',self.color_picker())
-        add(p,button('Сохранить профиль',save,'accent'))
+        save_button=add(p,button('Сохранить профиль',save,'accent'));save_button.set_halign(Gtk.Align.START)
         p=self.panel('Библиотека профилей')
         try: profiles=load_profiles()
         except (ValueError,OSError) as e:add(p,text('Файл профилей не удалось прочитать. Он не изменён: '+str(e),'muted',True)); profiles={}
         if not profiles:add(p,text('Пока нет сохранённых профилей.','muted'))
         else:
             select=combo([(k,k) for k in sorted(profiles)],self.profile if self.profile in profiles else sorted(profiles)[0])
+            select.get_accessible().set_name('Сохранённые локальные профили')
             def load():
                 key=select.get_active_id()
                 if key and self.confirm('Заменить текущий черновик?',key):
                     self.draft=checked(profiles[key]); self.profile=key; self.notice('Профиль загружен в черновик. Записи на мышь не было.'); self.refresh()
             row=add(p,box(False,7)); add(row,select,True); add(row,button('Загрузить в редактор',load))
     def color_picker(self):
-        c=Gtk.ColorButton(); val=Gdk.RGBA(); val.parse(self.draft['color']); c.set_rgba(val); c.set_use_alpha(False)
+        from safe_dialogs import can_show_system_icons
+        if not can_show_system_icons(BASE/'app-icon.svg'):
+            import re
+            e=Gtk.Entry();e.set_width_chars(8);e.set_max_length(7);e.set_text(self.draft['color'])
+            e.set_tooltip_text('Цвет локального профиля, формат #RRGGBB');e.get_accessible().set_name('Цвет локального профиля в формате #RRGGBB')
+            def changed(w):
+                v=w.get_text();valid=bool(re.fullmatch(r'#[0-9A-Fa-f]{6}',v))
+                if valid:self.draft['color']=v.lower();w.get_style_context().remove_class('error')
+                else:w.get_style_context().add_class('error')
+            e.connect('changed',changed);return e
+        c=Gtk.ColorButton();c.get_accessible().set_name('Образец цвета локального профиля'); val=Gdk.RGBA(); val.parse(self.draft['color']); c.set_rgba(val); c.set_use_alpha(False)
         def update(w):
             rgb=w.get_rgba(); self.draft['color']='#'+''.join(f'{round(255*i):02X}' for i in (rgb.red,rgb.green,rgb.blue))
         c.connect('color-set',update); return c
     def confirm(self,title,explain):
-        dlg=Gtk.MessageDialog(transient_for=self.win,modal=True,message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE,text=title)
-        dlg.format_secondary_text(explain); dlg.add_button('Отмена',Gtk.ResponseType.CANCEL); dlg.add_button('Продолжить',Gtk.ResponseType.OK)
-        dlg.set_default_response(Gtk.ResponseType.CANCEL); self.dialog_depth+=1
-        try:result=dlg.run()
-        finally:self.dialog_depth-=1;dlg.destroy()
-        return result==Gtk.ResponseType.OK
+        from safe_dialogs import question
+        self.dialog_depth+=1
+        try:return question(self.win,title,explain,'Продолжить',Gtk.ResponseType.YES)
+        finally:self.dialog_depth-=1
+
     def show_dock(self):
-        self.heading('Док и экран','Подготовка медиа для экрана 128 × 128.')
-        p=self.panel('Изображение','PNG и GIF · предпросмотр без USB')
-        row=add(p,box(False,14))
-        frame=cls(box(True,0),'panel'); frame.set_size_request(144,144); add(row,frame)
+        self.heading('Экран дока','Подготовь фото или анимацию, затем отправь на подключённый док.')
+        p=self.panel('Медиатека')
+        row=add(p,box(False,16))
+        frame=cls(box(True,0),'screen-preview');frame.set_size_request(142,142);add(row,frame)
         if self.media:
             try:
-                anim=GdkPixbuf.PixbufAnimation.new_from_file(self.media); add(frame,Gtk.Image.new_from_animation(anim),True)
-            except GLib.Error: add(frame,text('Нет превью','fine'),True)
-        else:add(frame,Gtk.Image.new_from_icon_name('image-x-generic-symbolic',Gtk.IconSize.DIALOG),True)
-        info=add(row,box(True,7),True); add(info,text('ЭКРАН ДОКА','eyebrow'))
-        add(info,text(Path(self.image_source).name if self.image_source else 'Выбери изображение','subhead',True))
+                if getattr(self,'_cached_preview_key',None)!=self.media:
+                    self._cached_preview_key=None;self._cached_preview=None
+                    self._cached_preview=load_dock_preview(self.media);self._cached_preview_key=self.media
+                add(frame,visible_dock_preview(*self._cached_preview),True)
+            except (OSError,ValueError,GLib.Error):add(frame,text('Не удалось прочитать предпросмотр','fine',True),True)
+        else:add(frame,shell_icon('image-x-generic-symbolic',Gtk.IconSize.DIALOG),True)
+        info=add(row,box(True,5),True);add(info,text('ПРЕДПРОСМОТР  /  128 × 128','eyebrow',True))
+        label=text(Path(self.image_source).name if self.image_source else 'Файл не выбран','subhead',True)
+        label.set_line_wrap_mode(2);add(info,label)
         if self.media_info:
-            add(info,text('Кадров: '+str(self.media_info.get('frames','—'))+' · холст 128 × 128','muted'))
-        add(info,button('Открыть GIF или PNG…',self.import_media))
-        add(info,button('Экспортировать копию…',self.export_media if self.media else None))
-        add(info,button('Проверить передачу без USB',self.simulate_media if self.media else None))
+            if self.media_info.get('adapted_from'):add(info,text('Адаптированная копия','fine'))
+            add(info,text(f"{self.media_info['format']}  ·  {self.media_info['source_width']} × {self.media_info['source_height']}  ·  Кадров: {self.media_info['frames']}",'fine',True))
+        else:add(info,text('GIF, PNG, JPEG, WebP или BMP. Исходный файл не изменится.','fine',True))
+        choose=add(info,button('Выбрать файл…',self.import_media,'accent' if not self.media else None));choose.set_halign(Gtk.Align.START)
+        if self.media:add(info,button('Сохранить превью…',self.export_media)).set_halign(Gtk.Align.START)
+        q=self.panel('Передача на устройство')
         slot_count=1 if self.media_info and self.media_info.get('frames',1)>1 else 5
-        self.slot_choice=combo([(n,str(n)) for n in range(1,slot_count+1)],1)
-        row=add(p,box(False,8));add(row,text('Ячейка'));add(row,self.slot_choice)
-        enabled=bool(self.can_upload and self.media)
-        add(row,button('Передать на док',self.upload_picture if enabled else None,'accent'),True)
-        add(p,text('Экспериментальная передача, с заменой выбранной ячейки. Результат проверяется на дисплее.' if self.can_upload else 'Передача доступна только после чтения совместимого дока.','fine',True))
-        q=self.panel('Подсветка и часы')
-        self.line(q,'Цвет в профиле',self.color_picker(),'Только локальный образец, не чтение и не запись RGB.')
-        self.line(q,'Часы дока',button('Синхронизировать…',self.dock_clock if self.can_sync_clock else None),'Только для подтверждённого дока 1759. Проверь время на самом доке.')
+        selected=min(getattr(self,'media_slot',1),slot_count)
+        self.slot_choice=combo([(n,str(n)) for n in range(1,slot_count+1)],selected)
+        self.slot_choice.get_accessible().set_name('Ячейка экрана')
+        self.slot_choice.connect('changed',lambda w:setattr(self,'media_slot',int(w.get_active_id() or '1')))
+        self.line(q,'Ячейка экрана',self.slot_choice,'Анимация занимает ячейку 1; для фото доступны ячейки 1–5.')
+        issue=(self.media_info or {}).get('transfer_error')
+        if issue:notice=issue
+        elif not self.can_upload:notice='Нужен совместимый док, подключённый по USB.' if self.mode!='demo' else 'В деморежиме можно проверить подготовку без USB.'
+        elif not self.media:notice='Сначала выбери фото или GIF для этой ячейки.'
+        else:notice='Содержимое ячейки будет заменено. После отправки проверь экран дока.'
+        add(q,text(notice,'muted',True))
+        if issue and self.media_info.get('can_adapt'):
+            add(q,text('Можно подготовить отдельную копию: до 20 кадров, не более 250 мс на кадр. Движение может стать быстрее.','fine',True))
+            add(q,button('Подготовить копию для дока',self.adapt_media)).set_halign(Gtk.Align.START)
+        actions=add(q,box(False,7))
+        send=button('Отправить на док…',self.upload_picture if self.can_upload and self.media_payload and not issue else None,'accent')
+        if not send.get_sensitive():send.set_tooltip_text(notice)
+        add(actions,send)
+        if self.media_payload and not issue:add(actions,button('Проверить без USB',self.simulate_media))
+        q=self.panel('Часы и подсветка')
+        self.line(q,'Часы дока',button('Установить время…',self.dock_clock if self.can_sync_clock else None),'Только для подтверждённого дока 1759.')
+        self.line(q,'Образец подсветки',self.color_picker(),'Сохраняется в локальный профиль, не записывается на док.')
     @property
     def can_sync_clock(self):
         return self.live and self.state.get('clock_write') is True and self.state.get('dock_model_id')==1759
@@ -462,12 +713,22 @@ class Studio:
             self.notice(err or ('Время отправлено: '+t.replace('T',' ')+'. Сверь его с экраном дока.'))
         self.busywork(lambda:sync_clock(path,prior),done)
     def choose(self,title,save=False):
+        from safe_dialogs import can_show_system_icons,path_dialog
+        if not can_show_system_icons(BASE/'app-icon.svg'):
+            self.dialog_depth+=1
+            try:return path_dialog(self.win,title,save=save,suggested='aj159-dock-preview.gif')
+            finally:self.dialog_depth-=1
         dlg=Gtk.FileChooserDialog(title=title,transient_for=self.win,action=Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN)
         dlg.add_buttons('Отмена',Gtk.ResponseType.CANCEL,'Сохранить' if save else 'Открыть',Gtk.ResponseType.OK)
         if save:
             dlg.set_do_overwrite_confirmation(True); dlg.set_current_name('aj159-dock-preview.gif')
         else:
-            f=Gtk.FileFilter(); f.set_name('GIF / PNG'); f.add_mime_type('image/gif'); f.add_mime_type('image/png'); dlg.add_filter(f)
+            f=Gtk.FileFilter();f.set_name('Фото и анимация · GIF, PNG, JPEG, WebP, BMP')
+            for mime in ('image/gif','image/png','image/jpeg','image/webp','image/bmp','image/x-bmp','image/x-ms-bmp'):f.add_mime_type(mime)
+            # File managers can omit MIME guesses for upper-case extensions.
+            for ext in ('gif','png','jpg','jpeg','webp','bmp'):
+                f.add_pattern('*.'+ext);f.add_pattern('*.'+ext.upper())
+            dlg.add_filter(f)
         self.dialog_depth+=1
         try:result=dlg.run(); path=dlg.get_filename()
         finally:self.dialog_depth-=1;dlg.destroy()
@@ -479,23 +740,33 @@ class Studio:
         def work():
             pkg=BASE.parent/'dock'
             if str(pkg) not in sys.path:sys.path.insert(0,str(pkg))
-            try: dock=importlib.import_module('aj159_dock')
+            try:dock=importlib.import_module('aj159_dock')
             except ImportError as e:raise RuntimeError('Для обработки нужен модуль aj159_dock и Pillow.') from e
-            out=os.path.join(self.tmp.name,'next.gif')
-            info=dock.prepare_media(path,out)
-            final=os.path.join(self.tmp.name,'preview.gif'); os.replace(out,final)
-            return final,info
+            return prepare_dock_asset(path,self.tmp.name,dock)
         def done(result,err):
             if err:self.notice('Ошибка импорта: '+err);return
-            self.image_source=path; self.media,self.media_info=result
-            self.notice('Локальная копия готова; на док ничего не отправлено.'); self.refresh()
+            previous=self.media_dir
+            self.media_dir,self.media_payload,self.media,self.media_info=result;self.image_source=path;self.media_slot=1
+            self.notice(self.media_info.get('transfer_error') or 'Файл готов. На док ничего не отправлено.');self.refresh()
+            if previous:shutil.rmtree(previous,ignore_errors=True)
+        self.busywork(work,done)
+    def adapt_media(self):
+        if self.busy or not self.media or not (self.media_info or {}).get('can_adapt'):return
+        preview=self.media
+        def work():return adapt_dock_animation(preview,self.tmp.name,importlib.import_module('aj159_dock'))
+        def done(result,err):
+            if err:self.notice('Копию не удалось подготовить: '+err);return
+            previous=self.media_dir
+            self.media_dir,self.media_payload,self.media,self.media_info=result;self.media_slot=1
+            self.notice('Адаптированная копия готова. Проверь анимацию; на док ничего не отправлено.');self.refresh()
+            if previous:shutil.rmtree(previous,ignore_errors=True)
         self.busywork(work,done)
     @property
     def can_upload(self):
         return bool(self.dock_live and self.dock_state.get('picture_upload') is True and self.dock_state.get('dock_model_id') in (1759,2350))
     def upload_picture(self):
-        if self.busy or not self.can_upload or not self.media:return
-        path=self.path;dock_id=self.dock_state['dock_model_id'];media=self.media;slot=int(self.slot_choice.get_active_id() or 1)
+        if self.busy or not self.can_upload or not self.media_payload or (self.media_info or {}).get('transfer_error'):return
+        path=self.path;dock_id=self.dock_state['dock_model_id'];media=self.media_payload;slot=int(self.slot_choice.get_active_id() or 1)
         if not self.confirm('Заменить изображение в доке?',f'Ячейка {slot}. Экспериментальная передача может заменить её содержимое. Закрой официальный софт и не отключай USB. Проверь результат на экране дока.'):return
         def work():
             now=dock_status(path)
@@ -510,10 +781,10 @@ class Studio:
             else:self.notice('Неожиданный ответ. Проверь экран, не повторяй передачу автоматически.')
         self.transfer_busy=True; self.notice('Передаю изображение. Не отключай док…');self.busywork(work,done)
     def simulate_media(self):
-        if self.busy or not self.media:return
-        media=self.media
+        if self.busy or not self.media_payload or (self.media_info or {}).get('transfer_error'):return
+        media=self.media_payload;slot=int(self.slot_choice.get_active_id() or 1)
         def work():
-            dock=importlib.import_module('aj159_dock'); return dock.simulate_transfer(media,slot=1)
+            dock=importlib.import_module('aj159_dock'); return dock.simulate_transfer(media,slot=slot)
         def done(d,err):
             self.notice(('Симуляция: '+err) if err else f'Локальная симуляция: {d.get("frames",0)} кадр., {d.get("data_packets",0)} пак. На док отправлено 0 байт.')
         self.busywork(work,done)
@@ -621,9 +892,9 @@ class Studio:
                 self.auto_enabled=was_auto;self.refresh();self.schedule_auto(250)
         self.busywork(lambda:app_install.install_release(release,BASE,progress),done)
     def show_firmware(self):
-        self.heading('Прошивки','Официальные образы для мыши и дока проверяются отдельно.')
+        self.heading('Диагностика','Сведения о прошивках и возможности восстановления. Запись в устройства отключена.')
         for key,title,desc in [('mouse','Прошивка мыши','Только заводской образ для точной ревизии мыши.'),('dock','Прошивка дока','Радиоприёмник и контроллер дисплея могут обновляться раздельно.')]:
-            p=self.panel(title,desc); r=add(p,box(False,6)); add(r,button('Проверить основания',lambda k=key:self.check_update(k))); add(r,button('Установить · заблокировано'))
+            p=self.panel(title,desc); r=add(p,box(False,6)); add(r,button('Проверить совместимость',lambda k=key:self.check_update(k))); add(r,button('Запись недоступна'))
             if key in self.fw:add(p,text(self.fw[key],'muted',True))
         self.panel('Почему установка закрыта','Для записи нужны подходящий фирменный образ, подтверждённая процедура и путь восстановления. Одна ссылка на Windows-драйвер или кнопка в веб-программе этого не доказывает.')
     def check_update(self,target):

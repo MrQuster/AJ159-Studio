@@ -1,3 +1,9 @@
+# 0.2 integration
+
+See [new GUI and safety coverage](QA-0.2.md). In addition to the historical unit/fixture checks below, the release package is tested inside a disposable Arch x86_64 userspace with signed dependencies, including prior package → verified 0.2 update via real pacman, application entrypoints and all GTK pages. No actual mouse/dock, recovery, native Wayland, Hyprland or real administrator prompt is claimed.
+
+---
+
 # v0.1.3 release verification
 
 - Rust unit/CLI tests and Python dock/transfers, firmware preflight, UI/update/discovery tests.

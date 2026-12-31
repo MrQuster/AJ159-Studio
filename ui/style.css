@@ -1,28 +1,66 @@
-window, .bg { background: #101820; color: #eef5f4; }
-.rail {background: #141e27; padding: 20px 12px; border-right: 1px solid #293641;}
-.brand {font: bold 21px Sans; color: #eaf7f3;}
-.mono, .eyebrow { font: bold 10px Monospace; color:#78d9cd; letter-spacing: 1.1px; }
-.title {font: bold 27px Sans; color: #f0f8f6;}
-.subhead {font: bold 17px Sans; color: #edf5f3;}
-.muted {color:#a9b9bf;}
-.fine {color:#a9b9bf; font-size: 11px;}
-.panel {background: #18232d; border:1px solid #31414c; border-radius:9px; padding:14px;}
-.hero {background: #1a2b34; border:1px solid #38635e; border-radius:9px; padding:15px 17px;}
-.metric {font: bold 23px Sans; color:#effbf7;}
-.chip {background:#203d37; color:#a6ebca; border:1px solid #35594e; border-radius:12px; padding:4px 10px; font: bold 11px Sans;}
-.chip.warn {background:#3e3324; border-color:#635033; color:#efcb89;}
-button {background-image:none; background:#273641; color:#ecf3f1; border:1px solid #43545d; border-radius:7px; padding:7px 13px; box-shadow:none; text-shadow:none;}
-button:hover {background:#354b55; border-color:#63827d;}
-button:checked {background:#24564f; color:#c8fff1; border-color:#549c8b;}
-button:disabled, spinbutton:disabled {background: #202a32; color: #87969c; border-color: #34424a;}
-.nav {padding:10px 10px; background:transparent; border-color:transparent; font-size:13px;}
-.nav.active {color:#96e8d6; background:#203b3b; border-color:#2c514d;}
-.accent {background:#83dfcb; color:#112923; border-color:#8ae7d2; font-weight:bold;}
-.accent:hover {background:#a3efdf; color:#0a2520;}
-entry, spinbutton, combobox button, textview text {background: #111b23; color:#edf5f2; border-color: #3d5058;}
-.status {background:#132029; border-top:1px solid #2a3943; padding:9px 18px; color:#bed0d1;}
-separator {background:#354650;}
-list, row {background:#15212b; color:#e7f2ee;}
-
-button:focus {outline-color:#83dfcb; outline-style:solid; outline-width:1px; outline-offset:-3px;}
-.accent:disabled {background:#25343a; color:#87969c; border-color:#34424a;}
+/* AJ159 Studio: a native workbench, not a dashboard skin. All imagery is local. */
+@define-color canvas #161919;
+@define-color rail #191d1c;
+@define-color surface #202524;
+@define-color border #363d3a;
+@define-color ink #f2efe7;
+@define-color dim #adb8b1;
+@define-color accent #f3bc63;
+window, .bg, dialog .dialog-vbox {background-color:@canvas;color:@ink;}
+label {color:inherit;}
+.rail {background:@rail;border-right:1px solid @border;padding:12px 9px 9px;}
+.brand-row {padding:4px 6px 12px;}
+.brand {font: bold 24px Sans;letter-spacing:-1px;}
+.wordmark {font: bold 10px Sans;letter-spacing:2.5px;color:@dim;}
+.rail-group {padding:17px 9px 5px;font:bold 10px Sans;letter-spacing:1.3px;color:@dim;}
+.toolbar {background:@canvas;border-bottom:1px solid @border;padding:11px 22px;}
+.product-code,.figure-id,.eyebrow,.mono {font:bold 11px Monospace;letter-spacing:.6px;}
+.product-code,.location {color:@dim;}
+.slash {color:#77827a;padding:0 1px;}
+.link-state {font:bold 12px Sans;color:@dim;}
+.link-state.sim {color:@accent;}
+.link-state.online {color:#b5dbb8;}
+.link-state.offline {color:#b9bdb9;}
+.title {font:bold 33px Sans;letter-spacing:-1.15px;color:@ink;}
+.subhead {font:bold 17px Sans;letter-spacing:-.25px;color:@ink;}
+.muted {color:@dim;font-size:13px;}
+.fine {color:@dim;font-size:12px;}
+.field {font:bold 13px Sans;color:@ink;}
+.panel {background:@surface;border:1px solid @border;border-radius:8px;padding:14px 16px;}
+.row-item {padding:3px 0;}
+.deck {background:#202524;border:1px solid @border;border-radius:9px;padding:13px;}
+.plate {background:#292e2a;border-radius:5px;padding:9px 10px 4px;}
+.figure-id {color:#c7cfc4;font-size:10px;}
+.readout {padding:5px 6px;}
+.eyebrow {color:@dim;letter-spacing:1.2px;font-size:10px;}
+.reading {padding:10px 0;border-bottom:1px solid #39413c;}
+.reading:last-child {border-bottom-width:0;}
+.value {font:bold 16px Monospace;color:@ink;}
+.metric {font:bold 18px Monospace;color:@ink;}
+.mono {color:@ink;}
+.screen-preview {background:#101312;color:@dim;border:1px solid #49544e;border-radius:8px;padding:5px;}
+.footer {background:#1b201e;border-top:1px solid @border;color:#b4bfb6;padding:9px 16px;}
+.status {font:12px Sans;color:#c4ccc5;}
+.pop-panel {padding:8px;background:@surface;color:@ink;}
+button {background-image:none;background-color:#2d3530;color:@ink;border:1px solid #4b554e;border-radius:5px;padding:6px 10px;box-shadow:none;text-shadow:none;}
+button:hover {background:#3f4941;border-color:#687669;color:@ink;}
+button:active,button:checked {background:#465048;color:@ink;}
+button:disabled,spinbutton:disabled {background:#252b27;color:#98a19a;border-color:#343c35;}
+button.nav {padding:8px 12px;border:1px solid transparent;border-radius:5px;background:transparent;font-size:13px;color:#c4cec6;}
+button.nav:hover {background:#272e29;color:@ink;}
+button.nav.active {background:#383329;border-color:#5b4b33;color:#f7cd8f;font-weight:bold;}
+button.options {background:transparent;color:@dim;border:1px solid @border;padding:7px 9px;}
+button.options:hover {background:#29312b;color:@ink;}
+button.accent {background:@accent;border-color:@accent;color:#251905;font-weight:bold;}
+button.accent:hover {background:#ffcf87;color:#251905;}
+button.accent:disabled {background:#30362f;color:#a7aea5;border-color:#454c44;}
+button:focus {outline-color:@accent;outline-style:solid;outline-width:1px;outline-offset:-3px;}
+entry,spinbutton,combobox button,textview text {background:#191e1b;color:@ink;border-color:#48534b;}
+entry:focus,spinbutton:focus {border-color:@accent;}
+separator {background:@border;min-height:1px;}
+list,row,menu,popover {color:@ink;background:@surface;}
+menuitem:hover {background:#364039;color:@ink;}
+progressbar trough {background:#313a34;}
+progressbar progress {background:@accent;}
+.step {background:#252b27;border-radius:4px;padding:4px 7px;}
+.step button {font-size:11px;padding:2px 6px;min-height:18px;}

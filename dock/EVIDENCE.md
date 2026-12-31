@@ -1,6 +1,6 @@
 # AJ159 APEX dock: what is verified, and by whom
 
-**Release boundary (v0.1.1):** local GIF conversion, animation preview, packet simulation and explicit experimental image upload through the typed Rust backend for IDs 1759/2350. No USB access in tests. No verified picture readback: success means packets sent, not visual confirmation. No RGB, erase or firmware commands.
+**Release boundary (v0.1.1):** local GIF conversion, animation preview, packet simulation and explicit experimental image upload through the typed Rust backend for IDs 1759/2350. No USB access in tests. No verified picture readback: success means packets sent, not visual confirmation. No RGB, erase or firmware commands. 
 
 ## Primary evidence inspected (2026-12-31)
 

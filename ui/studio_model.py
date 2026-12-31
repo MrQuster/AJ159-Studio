@@ -91,15 +91,22 @@ def write_setting(path, field, value, previous):
         if type(value) is not int or value not in values[field] or type(previous.get(field)) is not int or previous[field] not in values[field]:
             raise ValueError('Нет подтверждённой настройки сенсора')
     else: raise ValueError('Нет подтверждённого транспорта для этой функции')
+    identity_fields=('model_id','dock_model_id','profile','active_slot')
     now=read_device(path)
-    if any(now.get(k)!=previous.get(k) for k in ('model_id','profile','active_slot')): raise ValueError('Изменилось устройство или активный профиль. Прочитай его заново.')
+    if any(type(previous.get(k)) is not int or now.get(k)!=previous[k] for k in identity_fields): raise ValueError('Изменилось устройство или активный профиль. Прочитай его заново.')
     # Revalidate that advanced option remains understood before writing it.
     if field in values and (type(now.get(field)) is not int or now[field] not in values[field]):
         raise ValueError('Значение сенсора больше не подтверждается.')
     reply=cli(['--device',path,'set',field,str(value),'--apply'])
     # Never announce verification from the write ACK alone.
     updated=read_device(path)
-    return updated, updated.get('rate_hz' if field=='rate' else field)==value
+    # The independent read is a new process/USB session. A same-path reconnect,
+    # profile/slot change, or only one matching axis must not imply success.
+    same_target=all(type(updated.get(k)) is int and updated[k]==now[k] for k in identity_fields)
+    keys=('dpi','dpi_y') if field=='dpi' else ('rate_hz' if field=='rate' else field,)
+    verified=(reply.get('operation')=='applied' and reply.get('mode')=='hardware' and same_target
+              and all(type(updated.get(k)) is int and updated[k]==value for k in keys))
+    return updated,verified
 
 def sync_clock(path, previous, clock=None):
     from datetime import datetime

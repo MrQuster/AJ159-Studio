@@ -6,23 +6,23 @@
 
 ## Установка
 
-Установка на Arch x86_64 одной командой с проверкой SHA-256:
+[Релиз v0.2.0](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.2.0) содержит команду установки с проверкой SHA-256. Или скачайте пакет для Arch Linux x86_64:
 
 ```sh
-sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.3/install.sh -o "$f"; printf "%s  %s\n" 3bbf07d8daa631323201bc90de535402fc2291be300fca3283b54795ea374212 "$f" | sha256sum --check --strict; sh "$f"'
+sh -c 'set -eu; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; cd "$d"; curl -fsSL --proto "=https" --proto-redir "=https" "https://github.com/MrQuster/AJ159-Studio/releases/download/v0.2.0/install.sh" -o install.sh; curl -fsSL --proto "=https" --proto-redir "=https" "https://github.com/MrQuster/AJ159-Studio/releases/download/v0.2.0/SHA256SUMS" -o sums; grep -E "^[0-9a-f]{64}  install[.]sh$" sums > installer.sha256; test "$(wc -l < installer.sha256)" -eq 1; sha256sum -c --strict installer.sha256; sh ./install.sh'
 ```
 
-Или скачайте [пакет Arch](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.3):
+Если пакет уже скачан:
 
 ```sh
-sudo pacman -U ./aj159-studio-0.1.3-1-x86_64.pkg.tar.zst
+sudo pacman -U ./aj159-studio-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
 Запуск: `aj159-studio` или пункт меню AJ159 Studio. Переподключите приёмник после установки, чтобы заработало правило udev. Не запускайте GUI от root.
 
 ### Обновление из приложения
 
-Установите v0.1.3 один раз командой из описания релиза с проверкой SHA-256. Далее выберите «Проверить обновления», изучите релиз и нажмите «Обновить». Системный polkit запросит подтверждение администратора. Установленный защищённый помощник самостоятельно скачает новый стабильный релиз из MrQuster/AJ159-Studio; сверит SHA-256 с GitHub и SHA256SUMS, имя, версию и архитектуру пакета с pacman. Обновление не запускается автоматически при проверке. После успешной установки перезапустите Studio. Если нет системного агента polkit, сначала запустите агент вашей среды; приложение не собирает пароли и не обходит авторизацию. Обновляется только Linux-программа, не прошивка мыши или дока.
+Для перехода с версии без обновления из приложения один раз воспользуйтесь командой выше. Далее выберите «Проверить обновления», изучите релиз и нажмите «Обновить». Системный polkit запросит подтверждение администратора. Установленный защищённый помощник самостоятельно скачает новый стабильный релиз из MrQuster/AJ159-Studio; сверит SHA-256 с GitHub и SHA256SUMS, имя, версию и архитектуру пакета с pacman. Обновление не запускается автоматически при проверке. После успешной установки перезапустите Studio. Если нет системного агента polkit, сначала запустите агент вашей среды; приложение не собирает пароли и не обходит авторизацию. Обновляется только Linux-программа, не прошивка мыши или дока.
 
 ### Трей и фоновая работа
 

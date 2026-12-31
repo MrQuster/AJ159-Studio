@@ -27,9 +27,9 @@ class StudioTests(unittest.TestCase):
   with self.assertRaises(ValueError):m.decode_status(d)
   self.assertEqual(m.decode_status(d,simulated=True),d)
  def test_only_one_setting_readback(self):
-  status=dict(ok=True,mode='hardware',transport='receiver',model_id=2349,dpi=1600)
+  status=dict(ok=True,mode='hardware',transport='receiver',model_id=2349,dock_model_id=1759,profile=1,active_slot=2,dpi=1600,dpi_y=1600)
   path='/dev/hidraw2'
-  with patch.object(m,'cli',side_effect=[status,{'ok':True},dict(status,dpi=800)]) as c:self.assertTrue(m.write_setting(path,'dpi',800,status)[1])
+  with patch.object(m,'cli',side_effect=[status,{'ok':True,'mode':'hardware','operation':'applied'},dict(status,dpi=800,dpi_y=800)]) as c:self.assertTrue(m.write_setting(path,'dpi',800,status)[1])
   self.assertEqual([a.args[0] for a in c.call_args_list],[['--device',path,'status'],['--device',path,'set','dpi','800','--apply'],['--device',path,'status']])
   with patch.object(m,'cli',side_effect=[dict(status,model_id=1755)]) as c:
    with self.assertRaises(ValueError):m.write_setting(path,'dpi',800,status)
@@ -38,10 +38,22 @@ class StudioTests(unittest.TestCase):
    for key in ['firmware','clock','flash']:
     with self.assertRaises(ValueError):m.write_setting(path,key,1,status)
    c.assert_not_called()
+ def test_post_read_is_for_original_profile_slot_receiver_and_both_axes(self):
+  path='/dev/hidraw2';state=dict(ok=True,mode='hardware',transport='receiver',model_id=2349,dock_model_id=1759,profile=1,active_slot=2,dpi=1600,dpi_y=1600)
+  applied=dict(ok=True,mode='hardware',operation='applied')
+  target=dict(state,dpi=800,dpi_y=800)
+  cases=[(applied,dict(target,**changes)) for changes in ({'model_id':1755},{'dock_model_id':2350},{'active_slot':3},{'profile':2},{'dpi_y':1600},{'dpi_y':None})]
+  cases.extend([(dict(applied,operation='preview'),target),(dict(applied,mode='simulated'),target)])
+  for answer,after in cases:
+   with self.subTest(answer=answer,after=after),patch.object(m,'cli',side_effect=[state,answer,after]) as c:
+    self.assertFalse(m.write_setting(path,'dpi',800,state)[1]);self.assertEqual(c.call_count,3)
+  with patch.object(m,'cli',side_effect=[dict(state,dock_model_id=2350)]) as c:
+   with self.assertRaises(ValueError):m.write_setting(path,'dpi',800,state)
+   self.assertEqual(c.call_count,1)
  def test_advanced_whitelist_readback(self):
-  path='/dev/hidraw2';state=dict(ok=True,mode='hardware',transport='receiver',model_id=2349,lod=0,angle=1,debounce=4,ripple=0)
+  path='/dev/hidraw2';state=dict(ok=True,mode='hardware',transport='receiver',model_id=2349,dock_model_id=1759,profile=1,active_slot=2,lod=0,angle=1,debounce=4,ripple=0)
   for key,value in [('lod',2),('angle',0),('debounce',10),('ripple',1)]:
-   with patch.object(m,'cli',side_effect=[state,{'ok':True},dict(state,**{key:value})]) as c:
+   with patch.object(m,'cli',side_effect=[state,{'ok':True,'mode':'hardware','operation':'applied'},dict(state,**{key:value})]) as c:
     self.assertTrue(m.write_setting(path,key,value,state)[1])
     self.assertEqual(c.call_args_list[1].args[0],['--device',path,'set',key,str(value),'--apply'])
   with patch.object(m,'cli') as c:

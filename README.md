@@ -6,23 +6,23 @@ A native Linux control panel for the AJAZZ AJ159 Apex mouse and its 8K receiver 
 
 ## Install on Arch Linux x86_64
 
-Install in one command with pinned SHA-256 checks:
+The [v0.2.0 release](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.2.0) includes a one-command installer with pinned SHA-256 checks. Copy this command as a normal user:
 
 ```sh
-sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.3/install.sh -o "$f"; printf "%s  %s\n" 3bbf07d8daa631323201bc90de535402fc2291be300fca3283b54795ea374212 "$f" | sha256sum --check --strict; sh "$f"'
+sh -c 'set -eu; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; cd "$d"; curl -fsSL --proto "=https" --proto-redir "=https" "https://github.com/MrQuster/AJ159-Studio/releases/download/v0.2.0/install.sh" -o install.sh; curl -fsSL --proto "=https" --proto-redir "=https" "https://github.com/MrQuster/AJ159-Studio/releases/download/v0.2.0/SHA256SUMS" -o sums; grep -E "^[0-9a-f]{64}  install[.]sh$" sums > installer.sha256; test "$(wc -l < installer.sha256)" -eq 1; sha256sum -c --strict installer.sha256; sh ./install.sh'
 ```
 
-Or download the [Arch package](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.3):
+Manual package install:
 
 ```sh
-sudo pacman -U ./aj159-studio-0.1.3-1-x86_64.pkg.tar.zst
+sudo pacman -U ./aj159-studio-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
 Launch AJ159 Studio from your menu or run `aj159-studio`. Reconnect the receiver after installation so its scoped udev rule takes effect. Do not run the GUI as root.
 
 ### Update from the app
 
-Click **Check for updates**, review the release and choose **Update**. The installed helper requests one normal administrator authorization through polkit and independently fetches and verifies the newer AJ159 Studio Arch package. It accepts only the stable release tag and numeric package revision, not user-supplied packages. It checks the official repository, package SHA-256 against GitHub metadata and SHA256SUMS, package name/version/architecture with pacman, and current installed version. The app pauses device activity while installing and asks you to restart after completion. No passwords are handled by Studio; no update is installed automatically on a check. Install v0.1.3 once using the SHA-pinned release command to enable this feature. The release digest is integrity evidence, not an independent publisher signature. Firmware, dock bootloader and mouse remain untouched.
+Click **Check for updates**, review the release and choose **Update**. The installed helper requests one normal administrator authorization through polkit and independently fetches and verifies the newer AJ159 Studio Arch package. It accepts only the stable release tag and numeric package revision, not user-supplied packages. It checks the official repository, package SHA-256 against GitHub metadata and SHA256SUMS, package name/version/architecture with pacman, and current installed version. The app pauses device activity while installing and asks you to restart after completion. No passwords are handled by Studio; no update is installed automatically on a check. If your installed version predates the in-app installer, use the command above once. The release digest is integrity evidence, not an independent publisher signature. Firmware, dock bootloader and mouse remain untouched.
 
 ### Background and tray
 

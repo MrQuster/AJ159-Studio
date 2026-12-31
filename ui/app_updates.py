@@ -12,7 +12,7 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener, HTTPSHand
 REPO='MrQuster/AJ159-Studio'
 API='https://api.github.com/repos/'+REPO
 WEB='https://github.com/'+REPO
-VERSION='0.1.3'
+VERSION='0.2.0'
 PKGREL=1
 VERSION_RE=r'(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})'
 PKG_REL_RE=r'[1-9][0-9]{0,4}'

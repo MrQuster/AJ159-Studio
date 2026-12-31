@@ -1,9 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="274" height="144" viewBox="0 0 274 144">
-<defs><pattern id="g" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="0.8" fill="#548785"/></pattern><linearGradient id="shell" x2=".7" y2="1"><stop stop-color="#41696a"/><stop offset="1" stop-color="#10252e"/></linearGradient></defs>
-<rect x="0" width="274" height="144" fill="url(#g)" opacity=".6"/>
-<g transform="translate(69 70) rotate(23)" fill="url(#shell)" stroke="#9fe8d4" stroke-width="1.8" stroke-linejoin="round">
-<path d="M-29,-21 C-29,-39 -17,-54 1,-55 C20,-56 29,-44 30,-26 L32,15 C33,40 22,55 1,56 C-22,57 -34,41 -33,16Z"/>
-<path d="M0,-53 L1,-8 M-29,-8 Q1,1 30,-8" fill="none"/><rect x="-4" y="-34" width="8" height="16" rx="4" fill="#91e1cd"/><path d="M-29,-2 L-33,7 M-32,10 L-34,16"/></g>
-<g transform="translate(192 78)" fill="#244345" stroke="#76b9a9" stroke-width="1.5" stroke-linejoin="round">
-<path d="M-39,14 L-28,-20 18,-40 38,-25 34,19 -12,36Z"/><path d="M-39,14 L-12,30 34,13 M-28,-20 L-5,-5 38,-25 M-5,-5 L-12,30" fill="none"/><path d="M-8,10 L22,-4 20,8 -10,21Z" fill="#11272e"/><path d="M-3,14 L1,9 4,12 8,3 10,6 15,4" stroke="#9de5bf" fill="none"/></g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title desc">
+<title id="title">AJ159 Studio</title><desc id="desc">An ivory mouse with a brass scroll wheel in a dark charging cradle.</desc>
+<!-- Original companion artwork. All shapes are self contained; no installed font required. -->
+<g stroke-linecap="round" stroke-linejoin="round">
+<!-- The dock is a single weighted shape, readable even at 16 pixels. -->
+<path fill="#2E3533" stroke="#171B1B" stroke-width="4" d="M18 82 86 66q5-1 9 3l21 17q3 3 2 7l-4 12q-1 4-6 5l-65 13q-5 1-9-3L16 101q-4-4-3-8l2-8q1-2 3-3Z"/>
+<path fill="#68756D" d="m19 84 67-15q4-1 7 2l20 16-72 16Z"/>
+<path fill="#424E47" d="m21 89 18 17-1 12-19-20Z"/>
+<path fill="#F3BC63" d="m72 104 23-5q2 0 2 2t-2 3l-23 5q-2 0-2-2t2-3Z"/>
+<!-- Slight cant makes the mouse and the stand read as separate objects. -->
+<g transform="rotate(12 64 58)">
+ <path fill="#353C39" stroke="#171B1B" stroke-width="4" d="M57 9q24-5 34 15c7 14 9 36 5 52-4 18-14 27-32 28-19 1-31-8-35-24-4-17-2-38 3-52Q37 12 57 9Z"/>
+ <path fill="#F2EFE3" d="M55 10c16-4 29 1 36 18 5 13 6 32 2 48-4 15-14 23-30 24-16 1-27-8-31-23-4-15-2-35 3-48 4-11 10-17 20-19Z"/>
+ <path fill="#C0C6BA" d="M88 26c6 13 7 33 3 48-4 15-14 22-28 23-10 0-18-3-24-11 7 4 15 6 26 3 17-4 26-21 23-63Z"/>
+ <path fill="none" stroke="#3C4540" stroke-width="3" d="M63 10 64 25m1 19 1 11m-34 3c10 1 19 0 34-3 15-2 22-5 27-8"/>
+ <rect x="58" y="22" width="13" height="25" rx="6" fill="#343C37"/><rect x="61" y="25" width="7" height="16" rx="3.5" fill="#EAB460"/>
+</g>
+</g></svg>
