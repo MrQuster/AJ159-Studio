@@ -3,12 +3,13 @@ from __future__ import annotations
 import gi
 gi.require_version('Gio','2.0');gi.require_version('GdkPixbuf','2.0')
 from gi.repository import Gio, GLib, GdkPixbuf
+from studio_battery import BatteryCache, battery_pixels
 WATCHER='org.kde.StatusNotifierWatcher';WATCHER_PATH='/StatusNotifierWatcher'
 ITEM='org.kde.StatusNotifierItem';ITEM_PATH='/StatusNotifierItem'
 MENU='com.canonical.dbusmenu';MENU_PATH='/MenuBar'
 ITEM_XML="""<node><interface name="org.kde.StatusNotifierItem">
 <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
-<property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/><property name="Title" type="s" access="read"/><property name="Status" type="s" access="read"/><property name="WindowId" type="i" access="read"/><property name="IconName" type="s" access="read"/><property name="IconPixmap" type="a(iiay)" access="read"/><property name="OverlayIconName" type="s" access="read"/><property name="OverlayIconPixmap" type="a(iiay)" access="read"/><property name="AttentionIconName" type="s" access="read"/><property name="AttentionIconPixmap" type="a(iiay)" access="read"/><property name="AttentionMovieName" type="s" access="read"/><property name="ToolTip" type="(sa(iiay)ss)" access="read"/><property name="IconThemePath" type="s" access="read"/><property name="ItemIsMenu" type="b" access="read"/><property name="Menu" type="o" access="read"/><signal name="NewIcon"/><signal name="NewTitle"/><signal name="NewStatus"><arg type="s"/></signal></interface></node>"""
+<property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/><property name="Title" type="s" access="read"/><property name="Status" type="s" access="read"/><property name="WindowId" type="i" access="read"/><property name="IconName" type="s" access="read"/><property name="IconPixmap" type="a(iiay)" access="read"/><property name="OverlayIconName" type="s" access="read"/><property name="OverlayIconPixmap" type="a(iiay)" access="read"/><property name="AttentionIconName" type="s" access="read"/><property name="AttentionIconPixmap" type="a(iiay)" access="read"/><property name="AttentionMovieName" type="s" access="read"/><property name="ToolTip" type="(sa(iiay)ss)" access="read"/><property name="IconThemePath" type="s" access="read"/><property name="ItemIsMenu" type="b" access="read"/><property name="Menu" type="o" access="read"/><signal name="NewIcon"/><signal name="NewToolTip"/><signal name="NewTitle"/><signal name="NewStatus"><arg type="s"/></signal></interface></node>"""
 MENU_XML="""<node><interface name="com.canonical.dbusmenu">
 <method name="GetLayout"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="as" direction="in"/><arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method>
 <method name="GetGroupProperties"><arg type="ai" direction="in"/><arg type="as" direction="in"/><arg type="a(ia{sv})" direction="out"/></method>
@@ -51,7 +52,8 @@ class Tray:
   self.on_show=on_show;self.on_exit=on_exit;self.on_available=on_available
   self.available=False;self.stopped=False;self.registered=False;self.owner=None;self.check_inflight=False
   self.connection=connection;self.watch=None;self.subscription=None;self.timer=None;self.ids=[]
-  self.cancel=Gio.Cancellable();self.pixmaps=icon_pixels(icon)
+  self.cancel=Gio.Cancellable();self.default_pixmaps=icon_pixels(icon);self.pixmaps=self.default_pixmaps
+  self.battery=BatteryCache();self.battery_view=self.battery.view()
   try:
    self.connection=connection or Gio.bus_get_sync(Gio.BusType.SESSION,None)
    self.ids.append(self.connection.register_object(ITEM_PATH,ITEM_INFO,self.item_method,self.item_property,None))
@@ -60,6 +62,34 @@ class Tray:
    self.subscription=self.connection.signal_subscribe(None,None,None,WATCHER_PATH,None,Gio.DBusSignalFlags.NONE,self.watcher_signal)
    self.timer=GLib.timeout_add_seconds(8,self.poll_host)
   except (GLib.Error,RuntimeError,TypeError):self.stop()
+
+ def set_battery(self,state,*,enabled=True,demo=False,connected=True,path=None):
+  # Called by the GUI's existing fresh read/readback completion, never a poll here.
+  if self.stopped:return
+  self.battery.observe(state,enabled=enabled,demo=demo,connected=connected,path=path)
+  self.refresh_battery()
+ def refresh_battery(self):
+  if self.stopped:return
+  view=self.battery.view()
+  if view==self.battery_view:return
+  icon_changed=view.icon_key!=self.battery_view.icon_key
+  self.battery_view=view
+  if icon_changed:
+   try:self.pixmaps=battery_pixels(view.icon_key) if view.icon_key is not None else self.default_pixmaps
+   except (ImportError,ValueError,OSError):self.pixmaps=self.default_pixmaps
+  # The SNI watcher/host usually listens to NewIcon/NewToolTip; standard property
+  # notifications also support hosts that use D-Bus property-change subscriptions.
+  if self.connection is not None:
+   try:
+    props=['ToolTip']
+    if icon_changed:props+=['IconName','IconPixmap']
+    values={name:self.item_property(self.connection,None,ITEM_PATH,ITEM,name) for name in props}
+    self.connection.emit_signal(None,ITEM_PATH,'org.freedesktop.DBus.Properties','PropertiesChanged',V('(sa{sv}as)',(ITEM,values,[])))
+    if icon_changed:self.connection.emit_signal(None,ITEM_PATH,ITEM,'NewIcon',None)
+    self.connection.emit_signal(None,ITEM_PATH,ITEM,'NewToolTip',None)
+   except (GLib.Error,RuntimeError,TypeError):
+    # A disappearing host or unsupported property update cannot affect USB or exit.
+    pass
 
  def set_available(self,value):
   value=bool(value and not self.stopped)
@@ -79,6 +109,7 @@ class Tray:
   if sender==self.owner and signal in ('StatusNotifierHostRegistered','StatusNotifierHostUnregistered','PropertiesChanged'):self.query_host()
  def poll_host(self):
   if self.stopped:return False
+  self.refresh_battery() # expiry follows the existing host timer; no extra HID poll
   if self.owner and not self.registered:self.appeared(self.connection,WATCHER,self.owner)
   else:self.query_host()
   return True
@@ -99,7 +130,7 @@ class Tray:
  def item_property(self,conn,sender,path,iface,prop):
   return {'Category':V('s','ApplicationStatus'),'Id':V('s','aj159-studio'),'Title':V('s','AJ159 Studio'),'Status':V('s','Active'),'WindowId':V('i',0),
    'IconName':V('s','' if self.pixmaps else 'input-mouse'),'IconPixmap':V('a(iiay)',self.pixmaps),'OverlayIconName':V('s',''),'OverlayIconPixmap':V('a(iiay)',[]),
-   'AttentionIconName':V('s',''),'AttentionIconPixmap':V('a(iiay)',[]),'AttentionMovieName':V('s',''),'ToolTip':V('(sa(iiay)ss)',('',self.pixmaps,'AJ159 Studio','Настройка мыши и док-станции')),
+   'AttentionIconName':V('s',''),'AttentionIconPixmap':V('a(iiay)',[]),'AttentionMovieName':V('s',''),'ToolTip':V('(sa(iiay)ss)',('',self.pixmaps,'AJ159 Studio',self.battery_view.text)),
    'IconThemePath':V('s',''),'ItemIsMenu':V('b',False),'Menu':V('o',MENU_PATH)}.get(prop)
  def menu_property(self,conn,sender,path,iface,prop):
   return {'Version':V('u',3),'TextDirection':V('s','ltr'),'Status':V('s','normal'),'IconThemePath':V('as',[])}.get(prop)

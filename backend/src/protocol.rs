@@ -170,11 +170,33 @@ fn code(rate: u32) -> Option<u8> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
     Dpi(u16),
+    // Exact snapshot + requested axes; no implicit active-slot switch.
+    DpiStage(DpiStage),
     Rate(u32),
     Lod(u8),
     Angle(u8),
     Debounce(u8),
     Ripple(u8),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DpiStage {
+    pub mouse:u32,pub dock:u16,pub profile:u8,pub active:u8,pub count:u8,pub slot:u8,
+    pub old_x:u16,pub old_y:u16,pub x:u16,pub y:u16,
+}
+fn valid_dpi(n:u16)->bool{(50..=42000).contains(&n) && n%50==0}
+impl DpiStage {
+  fn parse(value:&str)->Result<Self>{
+    let fields:Vec<_>=value.split(':').collect();
+    if fields.len()!=10 || fields.iter().any(|f|f.is_empty()||f.len()>6||!f.bytes().all(|c|c.is_ascii_digit())){
+        return Err("dpi-stage expects mouse:dock:profile:active:count:slot:oldX:oldY:newX:newY".into());
+    }
+    let n:Vec<u32>=fields.iter().map(|f|f.parse::<u32>()).collect::<std::result::Result<_,_>>().map_err(|_|"bad stage fields")?;
+    if !IDS.contains(&n[0])||![1759,2350].contains(&n[1])|| n[2]>255 || !(1..=8).contains(&n[4])||n[3]>=n[4]||n[5]>=n[4]||
+       n[6..].iter().any(|&v|v>42000||!valid_dpi(v as u16)){
+       return Err("invalid DPI stage target or value".into());
+    }
+    Ok(Self{mouse:n[0],dock:n[1] as u16,profile:n[2] as u8,active:n[3] as u8,count:n[4] as u8,slot:n[5] as u8,old_x:n[6] as u16,old_y:n[7] as u16,x:n[8] as u16,y:n[9] as u16})
+  }
 }
 impl Change {
     pub fn parse(k: &str, v: &str) -> Result<Self> {
@@ -185,6 +207,7 @@ impl Change {
                 .filter(|n| (50..=42000).contains(n) && n % 50 == 0)
                 .map(Self::Dpi)
                 .ok_or_else(|| "DPI must be 50..42000 in steps of 50".into()),
+            "dpi-stage" => DpiStage::parse(v).map(Self::DpiStage),
             "rate" => v
                 .parse::<u32>()
                 .ok()
@@ -219,6 +242,16 @@ pub struct State {
     b1: Block,
 }
 impl State {
+    pub fn stages(&self)->Vec<(u16,u16)>{
+        (0..self.b1[3] as usize).map(|i|{
+            let at=8+2*i;
+            (u16::from_le_bytes([self.b1[at],self.b1[at+1]]),u16::from_le_bytes([self.b1[at+16],self.b1[at+17]]))
+        }).collect()
+    }
+    pub fn stage_write(&self)->bool{
+        IDS.contains(&self.model_id)&&[1759,2350].contains(&self.dock_id)
+            &&self.stages().iter().all(|&(x,y)|valid_dpi(x)&&valid_dpi(y))
+    }
     pub fn clock_write(&self) -> bool {
         self.dock_id == 1759
     }
@@ -267,6 +300,19 @@ impl State {
                 }
                 b
             }
+            Change::DpiStage(t) => {
+                if !self.stage_write() || t.mouse!=self.model_id || t.dock!=self.dock_id ||
+                   t.profile!=self.profile || t.active!=self.slot || t.count!=self.b1[3] ||
+                   self.stages().get(t.slot as usize)!=Some(&(t.old_x,t.old_y)) ||
+                   !valid_dpi(t.x)||!valid_dpi(t.y) {
+                   return Err("DPI stage no longer matches selected snapshot; re-read before applying".into());
+                }
+                let mut b=self.b1;
+                b[0]=0x54;b[1]=self.profile;
+                let offset=8+2*t.slot as usize;
+                b[offset..offset+2].copy_from_slice(&t.x.to_le_bytes());
+                b[offset+16..offset+18].copy_from_slice(&t.y.to_le_bytes());b
+            }
             Change::Rate(n) => {
                 let mut b = self.b0;
                 b[0] = 0x53;
@@ -296,7 +342,7 @@ impl State {
             Err(_) => return false,
         };
         let pages = match c {
-            Change::Dpi(_) => {
+            Change::Dpi(_) | Change::DpiStage(_) => {
                 self.b0 == after.b0
                     && expected[1..7] == after.b1[1..7]
                     && expected[8..] == after.b1[8..]
@@ -314,6 +360,7 @@ impl State {
             && self.slot == after.slot
             && match c {
                 Change::Dpi(n) => after.dpi == n && after.dpi_y == n && self.rate == after.rate,
+                Change::DpiStage(t) => after.stages().get(t.slot as usize)==Some(&(t.x,t.y))&&after.rate==self.rate,
                 Change::Rate(n) => {
                     after.rate == n && self.dpi == after.dpi && self.dpi_y == after.dpi_y
                 }
@@ -539,6 +586,29 @@ mod test {
         assert_eq!(b[..8].iter().fold(0u8, |s, v| s.wrapping_add(*v)), 0xff);
         let r = l.apply(&s, Change::Dpi(2400)).unwrap();
         assert_eq!((r.dpi, r.dpi_y, r.rate, l.io.writes), (2400, 2400, 1000, 1));
+    }
+    #[test]
+    fn stage_roundtrip_preserves_unrelated_options_and_active_slot() {
+        let mut l=Link{io:Sim::default()};
+        let s=l.read().unwrap();
+        let t=DpiStage{mouse:s.model_id,dock:s.dock_id,profile:s.profile,active:s.slot,count:6,slot:4,old_x:800,old_y:800,x:1600,y:2400};
+        let a=l.apply(&s,Change::DpiStage(t)).unwrap();
+        assert_eq!(l.io.writes,1);assert_eq!(a.stages()[4],(1600,2400));assert_eq!(a.slot,2);assert_eq!(a.dpi,1200);
+        for i in [0,1,2,3,5]{assert_eq!(a.stages()[i],s.stages()[i]);}
+        assert_eq!(a.b1[50],s.b1[50]);assert_eq!(a.b0,s.b0);
+    }
+    #[test]
+    fn stage_target_snapshot_and_range_fail_closed() {
+        let mut l=Link{io:Sim::default()};
+        let s=l.read().unwrap();
+        let t=DpiStage{mouse:s.model_id,dock:s.dock_id,profile:s.profile,active:s.slot,count:6,slot:4,old_x:800,old_y:800,x:1600,y:2400};
+        for bad in [DpiStage{active:1,..t},DpiStage{slot:6,..t},DpiStage{count:7,..t},DpiStage{old_y:900,..t},DpiStage{profile:2,..t},DpiStage{x:123,..t},DpiStage{dock:2350,..t}]{assert!(l.apply(&s,Change::DpiStage(bad)).is_err());}
+        assert_eq!(l.io.writes,0);
+        assert!(Change::parse("dpi-stage","2349:1759:1:2:6:4:800:800:100:150").is_ok());
+        assert!(Change::parse("dpi-stage","2349:1759:1:2:6:4:800:800:100:151").is_err());
+        l.io.b1[24]=0;l.io.b1[25]=0;
+        let changed=l.read().unwrap();assert!(!changed.stage_write());
+        assert!(l.apply(&changed,Change::DpiStage(t)).is_err());assert_eq!(l.io.writes,0);
     }
     #[test]
     fn rate_roundtrip_preserves_options() {

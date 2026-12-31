@@ -49,3 +49,11 @@ fn clock_never_claims_confirmed_readback() {
     ]);
     assert!(ok && s.contains("\"operation\":\"sent_unverified\""));
 }
+
+#[test]
+fn requested_stage_independent_xy_roundtrip() {
+    let (ok,s)=cli(&["--simulate","--apply","set","dpi-stage","2349:1759:1:2:6:4:800:800:1600:2400"]);
+    assert!(ok && s.contains("\"stage_write\":true") && s.contains("[1600,2400]") && s.contains("\"active_slot\":2"));
+    let (ok,s)=cli(&["--simulate","--apply","set","dpi-stage","2349:1759:1:2:6:4:801:800:1600:2400"]);
+    assert!(!ok && s.contains("\"ok\":false"));
+}

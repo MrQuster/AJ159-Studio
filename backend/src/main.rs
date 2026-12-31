@@ -55,6 +55,7 @@ fn opt(x:Option<u8>)->String{x.map_or("null".into(),|v|v.to_string())}
 fn render(s: &State, mode: &str, operation: &str, change: Option<Change>) -> String {
     let extra = match change {
         Some(Change::Dpi(v)) => format!(",\"requested_dpi\":{v}"),
+        Some(Change::DpiStage(v)) => format!(",\"requested_slot\":{},\"requested_x\":{},\"requested_y\":{}",v.slot,v.x,v.y),
         Some(Change::Rate(v)) => format!(",\"requested_rate_hz\":{v}"),
         Some(Change::Lod(v))=>format!(",\"requested_lod\":{v}"),
         Some(Change::Angle(v))=>format!(",\"requested_angle\":{v}"),
@@ -62,7 +63,8 @@ fn render(s: &State, mode: &str, operation: &str, change: Option<Change>) -> Str
         Some(Change::Ripple(v))=>format!(",\"requested_ripple\":{v}"),
         _ => String::new(),
     };
-    format!("{{\"ok\":true,\"mode\":\"{mode}\",\"operation\":\"{operation}\",\"transport\":\"receiver\",\"model_id\":{},\"dock_model_id\":{},\"clock_write\":{},\"battery_pct\":{},\"profile\":{},\"active_slot\":{},\"dpi\":{},\"dpi_y\":{},\"rate_hz\":{},\"lod\":{},\"angle\":{},\"debounce\":{},\"ripple\":{}{extra}}}",s.model_id,s.dock_id,s.clock_write(),s.battery.map_or("null".to_string(),|n|n.to_string()),s.profile,s.slot,s.dpi,s.dpi_y,s.rate,opt(s.lod()),opt(s.angle()),opt(s.debounce()),opt(s.ripple()))
+    let stages=s.stages().iter().map(|(x,y)|format!("[{x},{y}]")).collect::<Vec<_>>().join(",");
+    format!("{{\"ok\":true,\"mode\":\"{mode}\",\"operation\":\"{operation}\",\"transport\":\"receiver\",\"model_id\":{},\"dock_model_id\":{},\"clock_write\":{},\"battery_pct\":{},\"profile\":{},\"active_slot\":{},\"dpi\":{},\"dpi_y\":{},\"dpi_stages\":[{stages}],\"stage_write\":{},\"rate_hz\":{},\"lod\":{},\"angle\":{},\"debounce\":{},\"ripple\":{}{extra}}}",s.model_id,s.dock_id,s.clock_write(),s.battery.map_or("null".to_string(),|n|n.to_string()),s.profile,s.slot,s.dpi,s.dpi_y,s.stage_write(),s.rate,opt(s.lod()),opt(s.angle()),opt(s.debounce()),opt(s.ripple()))
 }
 fn run<T: Transport>(
     io: T,
