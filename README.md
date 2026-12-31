@@ -6,19 +6,17 @@ A native Linux control panel for the AJAZZ AJ159 Apex mouse and its 8K receiver 
 
 ## Install on Arch Linux x86_64
 
-Install in one command (installer and package SHA-256 are verified before pacman approval):
+The [v0.1.2 release](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.2) includes a one-command installer with pinned SHA-256 checks. Alternatively, download the Arch package and install it:
 
 ```sh
-sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.1/install.sh -o "$f"; printf "%s  %s\n" ea6a2c1c9b58de6bce3fa5b4f0a200b7100437c0e6fa6d08bf5f081ca4543456 "$f" | sha256sum --check --strict; sh "$f"'
-```
-
-Or download the [Arch package](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.1):
-
-```sh
-sudo pacman -U ./aj159-studio-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./aj159-studio-0.1.2-1-x86_64.pkg.tar.zst
 ```
 
 Launch AJ159 Studio from your menu or run `aj159-studio`. Reconnect the receiver after installation so its scoped udev rule takes effect. Do not run the GUI as root.
+
+### Background and tray
+
+Closing the window can keep Studio in a compatible StatusNotifierItem (SNI) tray, including Waybar. Restore via the tray or normal app launch; use Exit completely to stop discovery and terminate the process. Missing tray closes normally, and watcher loss restores a hidden window. Finish an active write before exit. The SHA-pinned installer command in the release notes verifies the installer before executing it.
 
 ## Support
 

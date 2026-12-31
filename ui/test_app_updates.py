@@ -4,16 +4,16 @@ import app_updates as u
 class Updates(unittest.TestCase):
  def setUp(self):
   self.pkg=b'synthetic package fixture; not executable'
-  self.name='aj159-studio-0.1.2-1-x86_64.pkg.tar.zst'
+  self.name='aj159-studio-0.1.3-1-x86_64.pkg.tar.zst'
   self.sums=(hashlib.sha256(self.pkg).hexdigest()+'  '+self.name+'\n').encode()
-  def a(id,name,data):return dict(id=id,name=name,state='uploaded',size=len(data),digest='sha256:'+hashlib.sha256(data).hexdigest(),url=u.API+'/releases/assets/'+str(id),browser_download_url=u.asset_url('v0.1.2',name))
-  self.data=dict(id=93,tag_name='v0.1.2',draft=False,prerelease=False,body='Release notes',html_url=u.WEB+'/releases/tag/v0.1.2',url=u.API+'/releases/93',assets=[a(1,self.name,self.pkg),a(2,'SHA256SUMS',self.sums)])
+  def a(id,name,data):return dict(id=id,name=name,state='uploaded',size=len(data),digest='sha256:'+hashlib.sha256(data).hexdigest(),url=u.API+'/releases/assets/'+str(id),browser_download_url=u.asset_url('v0.1.3',name))
+  self.data=dict(id=93,tag_name='v0.1.3',draft=False,prerelease=False,body='Release notes',html_url=u.WEB+'/releases/tag/v0.1.3',url=u.API+'/releases/93',assets=[a(1,self.name,self.pkg),a(2,'SHA256SUMS',self.sums)])
   self.requests=[]
  def opener(self,url):
   self.requests.append(url)
   if url==u.API+'/releases/latest':return io.BytesIO(json.dumps(self.data).encode())
-  if url==u.asset_url('v0.1.2',self.name):return io.BytesIO(self.pkg)
-  if url==u.asset_url('v0.1.2','SHA256SUMS'):return io.BytesIO(self.sums)
+  if url==u.asset_url('v0.1.3',self.name):return io.BytesIO(self.pkg)
+  if url==u.asset_url('v0.1.3','SHA256SUMS'):return io.BytesIO(self.sums)
   raise AssertionError(url)
  def test_exact_verified_download(self):
   r=u.latest(self.opener)
@@ -26,8 +26,8 @@ class Updates(unittest.TestCase):
    self.assertEqual(list(Path(d).iterdir()),[f])
  def test_arch_and_downgrade(self):
   r=u.latest(self.opener)
+  self.assertFalse(u.parse_release(self.data,installed='0.1.4').latest)
   self.assertFalse(u.parse_release(self.data,installed='0.1.3').latest)
-  self.assertFalse(u.parse_release(self.data,installed='0.1.2').latest)
   with self.assertRaises(u.UpdateError):u.download(r,'irrelevant',opener=self.opener,architecture=lambda:False)
  def test_wrong_publisher(self):
   for field in ('url','html_url','tag_name'):

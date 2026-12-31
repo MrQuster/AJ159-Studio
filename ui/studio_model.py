@@ -143,3 +143,27 @@ def probe_receiver(previous=None, *, only_selected=False):
     try:result['state']=read_device(path)
     except (RuntimeError,ValueError,OSError,subprocess.SubprocessError) as e:result['mouse_error']=str(e)
     return result
+
+def tray_preferences_path():
+    return profile_path().parent/'preferences.json'
+
+def load_tray_preference(path=None):
+    p=Path(path) if path else tray_preferences_path()
+    if not p.exists():return True
+    if p.stat().st_size>4096:raise ValueError('Файл параметров окна слишком большой.')
+    data=json.loads(p.read_text(encoding='utf-8'))
+    if not isinstance(data,dict) or data.get('schema')!=1 or type(data.get('hide_on_close')) is not bool:
+        raise ValueError('Неизвестные параметры окна.')
+    return data['hide_on_close']
+
+def save_tray_preference(hide_on_close,path=None):
+    if type(hide_on_close) is not bool:raise ValueError('Некорректный параметр окна.')
+    p=Path(path) if path else tray_preferences_path()
+    p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix='.prefs-',dir=p.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            json.dump({'schema':1,'hide_on_close':hide_on_close},f);f.flush();os.fsync(f.fileno())
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)

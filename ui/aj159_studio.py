@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse, functools, importlib, json, os, shlex, shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
 from studio_model import (DEFAULT,RATES,BUTTONS,ACTIONS,KEYS,checked,save_profile,load_profiles,
-                          cli,eligible_devices,read_device,write_setting,sync_clock,node,dock_status,probe_receiver,reconnect_delay)
+                          cli,eligible_devices,read_device,write_setting,sync_clock,node,dock_status,probe_receiver,reconnect_delay,load_tray_preference,save_tray_preference)
 import app_updates
 BASE=Path(__file__).resolve().parent
 PAGES=(('overview','Обзор','input-mouse-symbolic'),('sensor','Сенсор','preferences-system-symbolic'),
@@ -22,17 +22,26 @@ def main(argv=None):
         assert checked(DEFAULT)['dpi']==1600 and not eligible_devices({'devices':[]})
         print('AJ159 Studio: model OK'); return 0
     try:
-        global Gtk,Gdk,GdkPixbuf,GLib
+        global Gtk,Gdk,GdkPixbuf,GLib,Gio
         import gi
         gi.require_version('Gtk','3.0'); gi.require_version('Gdk','3.0'); gi.require_version('GdkPixbuf','2.0')
-        from gi.repository import Gtk,Gdk,GdkPixbuf,GLib
+        from gi.repository import Gtk,Gdk,GdkPixbuf,GLib,Gio
         if not Gtk.init_check(None)[0]:
             print('Нет графического сеанса. Запусти из Wayland/X11.',file=sys.stderr); return 2
     except (ImportError,ValueError) as exc:
         print('Для окна нужны gtk3 и python-gobject: '+str(exc),file=sys.stderr); return 2
     css=Gtk.CssProvider(); css.load_from_path(str(BASE/'style.css'))
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    w=Studio(args.simulate); w.win.show_all(); Gtk.main(); return 0
+    # The session singleton restores the window even when hidden. Demo is separate.
+    app=Gtk.Application(application_id='io.github.MrQuster.AJ159StudioDemo' if args.simulate else 'io.github.MrQuster.AJ159Studio',
+                        flags=Gio.ApplicationFlags.NON_UNIQUE if args.simulate else Gio.ApplicationFlags.FLAGS_NONE)
+    instance=[]
+    def activate(application):
+        if instance:instance[0].restore();return
+        w=Studio(args.simulate);w.application=application;application.add_window(w.win)
+        instance.append(w);w.win.show_all();w.start_tray()
+    app.connect('activate',activate)
+    return app.run([sys.argv[0]])
 def box(v=False,n=8):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if v else Gtk.Orientation.HORIZONTAL,spacing=n)
 def cls(w,name): w.get_style_context().add_class(name); return w
@@ -60,6 +69,11 @@ class Studio:
         self.win=Gtk.Window(title='AJ159 Studio'); self.win.set_default_size(930,665)
         self.win.set_size_request(700,480); self.win.connect('destroy',self.close); self.win.connect('delete-event',self.before_close)
         self.mode='demo' if sim else 'live'; self.active=None; self.busy=False; self.closed=False
+        self.simulation_instance=sim; self.application=None; self.tray=None; self.tray_ready=False; self.hidden=False; self.exiting=False; self.worker=None
+        self.hide_on_close=True
+        if not sim:
+            try:self.hide_on_close=load_tray_preference()
+            except (ValueError,OSError):self.hide_on_close=False
         self.path=None; self.nodes=[]; self.state=None; self.dock_state=None; self.page='overview'
         self.auto_enabled=not sim; self.poll_id=None; self.failures=0; self.dialog_depth=0; self.transfer_busy=False
         self.app_release=None; self.app_downloaded=None; self.update_message='Проверка не выполнялась.'
@@ -82,16 +96,70 @@ class Studio:
         self.content=box(True,15); self.content.set_border_width(22); sc.add(self.content)
         self.status=add(root,cls(text(self.message,wrap=True),'status')); self.refresh()
         if not sim:self.schedule_auto(150)
+    def start_tray(self):
+        if self.closed or self.exiting or self.tray is not None:return
+        try:
+            from studio_tray import Tray
+            connection=self.application.get_dbus_connection() if self.application else None
+            self.tray=Tray(self.restore,self.request_exit,self.tray_changed,BASE/'tray.svg',connection=connection)
+            self.tray_changed(self.tray.available)
+        except (ImportError,GLib.Error,RuntimeError):self.tray_changed(False)
+    def tray_changed(self,available):
+        self.tray_ready=bool(available)
+        if not available and self.hidden and not self.exiting:
+            self.restore();self.notice('Трей недоступен. Окно восстановлено.')
+    def restore(self):
+        if self.closed:return
+        self.hidden=False; self.win.show_all();self.win.deiconify();self.win.present()
+    def settings_dialog(self):
+        if self.busy or self.exiting:return
+        dlg=Gtk.Dialog(title='Параметры окна',transient_for=self.win,modal=True)
+        dlg.add_buttons('Выйти полностью',Gtk.ResponseType.REJECT,'Отмена',Gtk.ResponseType.CANCEL,'Сохранить',Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        content=dlg.get_content_area();content.set_spacing(9);content.set_border_width(16)
+        chk=Gtk.CheckButton.new_with_label('Скрывать окно в системный трей при закрытии')
+        chk.set_active(self.hide_on_close);add(content,chk)
+        add(content,text('Системный трей доступен.' if self.tray_ready else 'Хост системного трея не обнаружен. Закрытие завершает программу.','muted',True))
+        add(content,text('Щелчок по значку или повторный запуск открывает окно. «Выйти полностью» останавливает программу и фоновый опрос.','fine',True))
+        if self.simulation_instance:add(content,text('В деморежиме параметр не сохраняется.','fine',True))
+        dlg.show_all();self.dialog_depth+=1
+        try:response=dlg.run();hide=chk.get_active()
+        finally:self.dialog_depth-=1;dlg.destroy()
+        if response==Gtk.ResponseType.REJECT:self.request_exit()
+        elif response==Gtk.ResponseType.OK:
+            try:
+                if not self.simulation_instance:save_tray_preference(hide)
+                self.hide_on_close=hide;self.notice('Параметр окна сохранён.' if not self.simulation_instance else 'Параметр демо изменён.')
+            except OSError as e:self.notice('Не удалось сохранить параметр: '+str(e))
     def before_close(self,*a):
+        if self.closed or self.exiting:return True
+        if self.hide_on_close and self.tray_ready:
+            self.hidden=True;self.win.hide()
+        else:self.request_exit()
+        return True
+    def request_exit(self):
+        if self.closed or self.exiting:return
+        self.exiting=True;self.cancel_poll()
         if self.busy:
-            self.notice('Дождись завершения текущей операции перед закрытием.')
-            return True
-        return False
+            self.restore();self.notice('Завершаю текущую операцию и полностью выхожу. Не отключай устройство.')
+            self.win.set_sensitive(False)
+        else:self.finish_exit()
+    def finish_exit(self):
+        if self.closed:return
+        self.cancel_poll()
+        if self.tray is not None:self.tray.stop();self.tray=None
+        self.win.destroy()
     def close(self,*a):
-        self.closed=True; self.cancel_poll(); self.tmp.cleanup(); Gtk.main_quit()
+        if self.closed:return
+        self.exiting=True;self.closed=True;self.cancel_poll()
+        if self.tray is not None:self.tray.stop();self.tray=None
+        self.tmp.cleanup()
+        if self.application is not None:self.application.quit()
+        elif Gtk.main_level():Gtk.main_quit()
     def notice(self,s):
         self.message=str(s); self.status.set_text(self.message)
     def busywork(self,worker,done):
+        if self.closed or self.exiting:return
         if self.busy: self.notice('Текущая операция ещё не завершена.'); return
         self.busy=True; self.mode_btn.set_sensitive(False); self.auto_btn.set_sensitive(False)
         def run():
@@ -99,20 +167,25 @@ class Studio:
             except Exception as e: result,err=None,str(e)
             def finish():
                 if not self.closed:
-                    self.busy=False; self.mode_btn.set_sensitive(True); self.auto_btn.set_sensitive(self.mode=='live')
-                    done(result,err)
+                    if self.worker is not None:self.worker.join();self.worker=None
+                    self.busy=False
+                    if self.exiting:self.finish_exit()
+                    else:
+                        self.mode_btn.set_sensitive(not self.simulation_instance);self.auto_btn.set_sensitive(self.mode=='live')
+                        done(result,err)
                 return False
             GLib.idle_add(finish)
-        threading.Thread(target=run,daemon=True).start()
+        self.worker=threading.Thread(target=run,daemon=False);self.worker.start()
     def navigate(self,p): self.page=p; self.refresh()
     def cancel_poll(self):
         if self.poll_id is not None:
             GLib.source_remove(self.poll_id); self.poll_id=None
     def schedule_auto(self,delay=None):
         self.cancel_poll()
-        if self.closed or self.mode!='live' or not self.auto_enabled:return
+        if self.closed or self.exiting or self.mode!='live' or not self.auto_enabled:return
         def tick():
             self.poll_id=None
+            if self.closed or self.exiting:return False
             if self.busy or self.dialog_depth:
                 self.schedule_auto(1000)
             else:self.probe(automatic=True)
@@ -129,14 +202,14 @@ class Studio:
         self.auto_enabled=False; self.cancel_poll(); self.state=None; self.dock_state=None
         self.notice('Отключено от настроек устройства. Автоподключение приостановлено.'); self.refresh()
     def toggle_mode(self):
-        if self.busy:return
+        if self.busy or self.simulation_instance or self.exiting:return
         self.cancel_poll()
         self.mode='live' if self.mode=='demo' else 'demo'
         self.state=None; self.dock_state=None; self.path=None; self.nodes=[]; self.failures=0; self.auto_enabled=self.mode=='live'
         self.notice('Деморежим: USB не используется.' if self.mode=='demo' else 'Демо отключено. Поиск приёмника.')
         self.refresh(); self.schedule_auto(100)
     def discover(self):
-        if self.mode!='live' or self.busy:return
+        if self.closed or self.exiting or self.mode!='live' or self.busy:return
         self.notice('Ищу совместимые приёмники…')
         def finish(result,err):
             self.nodes=[] if err else eligible_devices(result)
@@ -147,7 +220,7 @@ class Studio:
             self.refresh()
         self.busywork(lambda:cli(['discover']),finish)
     def probe(self,automatic=False):
-        if self.mode!='live' or self.busy:return
+        if self.closed or self.exiting or self.mode!='live' or self.busy:return
         previous=self.path
         if not automatic and not node(previous):return
         if not automatic or not (self.state or self.dock_state):self.notice('Читаю состояние приёмника…')
@@ -215,12 +288,12 @@ class Studio:
         for k,b in self.menu.items():
             if k==self.page:cls(b,'active')
             else:b.get_style_context().remove_class('active')
-        self.mode_btn.set_label('Выйти из демо' if self.mode=='demo' else 'Деморежим')
+        self.mode_btn.set_label('Демо · без USB' if self.simulation_instance else ('Выйти из демо' if self.mode=='demo' else 'Деморежим'));self.mode_btn.set_sensitive(not self.simulation_instance and not self.busy)
         self.auto_btn.set_label('Автоподкл.: вкл.' if self.auto_enabled else 'Автоподкл.: выкл.');self.auto_btn.set_sensitive(self.mode=='live' and not self.busy)
         heading=add(self.content,box(False,9)); add(heading,text('Устройства  /  AJ159 Apex','muted'),True)
         badge=cls(text('Демо · без USB' if self.mode=='demo' else ('Мышь и док' if self.live and self.dock_live else ('Мышь подключена' if self.live else ('Док подключён' if self.dock_live else 'Не подключено')))),'chip')
         if not (self.live or self.dock_live):cls(badge,'warn')
-        add(heading,badge)
+        add(heading,badge);add(heading,button('Окно',self.settings_dialog));add(heading,button('Выйти полностью',self.request_exit))
         getattr(self,'show_'+self.page)(); self.content.show_all()
     def heading(self,title,subtitle):
         group=add(self.content,box(True,4)); add(group,text(title,'title')); add(group,text(subtitle,'muted',True))

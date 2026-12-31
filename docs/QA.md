@@ -1,9 +1,9 @@
-# v0.1.1 release verification
+# v0.1.2 release verification
 
 - Rust unit/CLI tests and Python dock/transfers, firmware preflight, UI/update/discovery tests.
 - New native media transport tested through a synthetic dock with exact identity/ACK and failure fixtures. No actual hardware traffic during development. Physical sending is experimental and requires explicit confirmation, a compatible USB endpoint and supported dock ID. No image readback; verify manually.
 - Additional sensor controls use manufacturer legacy per-model fields with read-modify-write and readback. Firmware updating remains disabled.
-- GTK interface tested on a virtual X11 display, and installed package entrypoints exercised in simulation.
+- GTK interface and StatusNotifierItem lifecycle tested on a virtual X11 display/session bus, including hide, restore and complete exit, and installed package entrypoints exercised in simulation.
 - Isolated pacman 7 / libalpm 15 test root on Debian x86_64; package identity and installed file hashes checked, no live sudo or system install. Installer tests use synthetic downloader and package manager to verify success and rejection branches. This does not substitute for a complete running Arch workstation test.
 - Source archive checked against release source files; checksum manifest contains package, source archive and installer digests.
 
