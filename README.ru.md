@@ -6,7 +6,13 @@
 
 ## Установка
 
-[Релиз v0.1.0](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.0) содержит команду установки с проверкой SHA-256. Или скачайте пакет для Arch Linux x86_64:
+Установка на Arch Linux x86_64 одной командой. Проверяются SHA-256 установщика и пакета перед запросом pacman:
+
+```sh
+sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.0/install.sh -o "$f"; printf "%s  %s\n" 82409c21b075f8eca45dc2c9adc35e37892604776dc2b63a508d66d0592068f6 "$f" | sha256sum --check --strict; sh "$f"'
+```
+
+Или скачайте [пакет Arch](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.0):
 
 ```sh
 sudo pacman -U ./aj159-studio-0.1.0-2-x86_64.pkg.tar.zst
