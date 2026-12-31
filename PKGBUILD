@@ -1,5 +1,5 @@
 pkgname=aj159-studio
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Native Linux AJ159 Apex mouse settings and dock tools (no firmware flashing)'
 arch=('x86_64')
