@@ -6,7 +6,13 @@ A native Linux control panel for the AJAZZ AJ159 Apex mouse and its 8K receiver 
 
 ## Install on Arch Linux x86_64
 
-The [v0.1.2 release](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.2) includes a one-command installer with pinned SHA-256 checks. Alternatively, download the Arch package and install it:
+Install in one command with pinned SHA-256 checks:
+
+```sh
+sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.2/install.sh -o "$f"; printf "%s  %s\n" 01373d5d77210adc921c4905a4c7151047ac1b76bb26dbfa1ba1ea4be24d0298 "$f" | sha256sum --check --strict; sh "$f"'
+```
+
+Or download the [Arch package](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.2):
 
 ```sh
 sudo pacman -U ./aj159-studio-0.1.2-1-x86_64.pkg.tar.zst
