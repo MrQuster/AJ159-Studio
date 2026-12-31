@@ -7,6 +7,10 @@ from studio_model import (DEFAULT,RATES,BUTTONS,ACTIONS,KEYS,checked,save_profil
                           cli,eligible_devices,read_device,write_setting,sync_clock,node,dock_status,probe_receiver,reconnect_delay,load_tray_preference,save_tray_preference)
 import app_updates
 import app_install
+import dpi_stages
+from media_library import MediaLibrary
+from auto_profiles import AutoProfileMonitor, load_bindings, save_bindings, validate_binding
+from studio_battery import load_battery_preference, save_battery_preference
 BASE=Path(__file__).resolve().parent
 PAGES=(('overview','Обзор','input-mouse-symbolic'),('sensor','Сенсор','input-gaming-symbolic'),
        ('dock','Док и экран','video-display-symbolic'),('buttons','Назначения','input-keyboard-symbolic'),
@@ -60,6 +64,9 @@ def button(label,fun=None,style=None):
     return b
 def combo(items,current=None):
     c=Gtk.ComboBoxText()
+    from gi.repository import Pango
+    for cell in c.get_cells():
+        if isinstance(cell,Gtk.CellRendererText):cell.set_property('ellipsize',Pango.EllipsizeMode.END);cell.set_property('width-chars',14);cell.set_property('max-width-chars',24)
     for k,v in items: c.append(str(k),str(v))
     if current is not None: c.set_active_id(str(current))
     return c
@@ -227,22 +234,27 @@ def integer_field(low,high,step,initial,title):
 
 class Studio:
     def __init__(self,sim=False):
-        self.win=Gtk.Window(title='AJ159 Studio'); self.win.set_default_size(1020,710); self.win.set_icon(self.art('app-icon.svg',64,64).get_pixbuf())
+        self.win=Gtk.Window(title='AJ159 Studio');self.win.set_default_size(1020,710);icon=self.art('app-icon.svg',64,64)
+        if icon is not None:self.win.set_icon(icon.get_pixbuf())
         self.win.set_size_request(680,460); self.win.connect('destroy',self.close); self.win.connect('delete-event',self.before_close)
         self.mode='demo' if sim else 'live'; self.active=None; self.busy=False; self.closed=False
         self.simulation_instance=sim; self.application=None; self.tray=None; self.tray_ready=False; self.hidden=False; self.exiting=False; self.worker=None
-        self.hide_on_close=True
+        self.hide_on_close=True; self.battery_enabled=False
+        self.focus_monitor=AutoProfileMonitor();self.focus_timer=None;self.focus_label=None;self.focus_load_button=None
         if not sim:
             try:self.hide_on_close=load_tray_preference()
             except (ValueError,OSError):self.hide_on_close=False
+            try:self.battery_enabled=load_battery_preference()
+            except (ValueError,OSError):self.battery_enabled=False
         self.path=None; self.nodes=[]; self.state=None; self.dock_state=None; self.page='overview'
         self.auto_enabled=not sim; self.poll_id=None; self.failures=0; self.dialog_depth=0; self.transfer_busy=False
         self.app_release=None;self.update_message='Проверка не выполнялась.'
         self.update_running=False;self.restart_required=False;self.update_success=False;self.update_stage='';self.update_fraction=None;self.update_pulse_id=None;self.progress_widget=None;self.update_progress_label=None
         self.draft=checked(DEFAULT); self.profile='Новый профиль'; self.valid_profiles={}
         self.image_source=None; self.media=None; self.media_payload=None; self.media_dir=None; self.media_info=None; self.tmp=tempfile.TemporaryDirectory(prefix='aj159-ui-')
+        self.library=None;self.library_open=False;self.library_page=0;self.library_faves=False;self.library_items=[];self.library_count=0;self.library_warning=''
         self.fw={}; self.message='Можно менять параметры примера. Устройство не используется.' if sim else 'Поиск совместимого USB-приёмника…'
-        self.simstate=dict(dpi=1200,dpi_y=1200,active_slot=2,rate_hz=1000,profile=1,battery_pct=73,mode='simulated',lod=0,angle=0,debounce=4,ripple=0)
+        self.simstate=dict(dpi=1200,dpi_y=1200,dpi_stages=[[400,400],[800,800],[1200,1200],[1600,1600],[3200,3200],[6400,6400]],stage_write=True,active_slot=2,rate_hz=1000,profile=1,battery_pct=73,mode='simulated',lod=0,angle=0,debounce=4,ripple=0)
         if sim:self.draft['dpi']=self.simstate['dpi']
         root=cls(box(True,0),'bg'); self.win.add(root)
         body=add(root,box(False,0),True)
@@ -289,8 +301,13 @@ class Studio:
             from studio_tray import Tray
             connection=self.application.get_dbus_connection() if self.application else None
             self.tray=Tray(self.restore,self.request_exit,self.tray_changed,BASE/'tray.svg',connection=connection)
-            self.tray_changed(self.tray.available)
+            self.tray_changed(self.tray.available);self.publish_battery()
         except (ImportError,GLib.Error,RuntimeError):self.tray_changed(False)
+    def publish_battery(self,*,fresh=False,clear=False):
+        if self.tray is not None and hasattr(self.tray,'set_battery'):
+            state=self.state if fresh and not clear and self.mode=='live' else None
+            self.tray.set_battery(state,enabled=self.battery_enabled,demo=self.mode=='demo',
+                                  connected=bool(not clear and self.path and (self.state or self.dock_state)),path=self.path)
     def tray_changed(self,available):
         self.tray_ready=bool(available)
         if not available and self.hidden and not self.exiting:
@@ -306,16 +323,19 @@ class Studio:
         content=dlg.get_content_area();content.set_spacing(9);content.set_border_width(16)
         chk=Gtk.CheckButton.new_with_label('Скрывать окно в системный трей при закрытии')
         chk.set_active(self.hide_on_close);add(content,chk)
+        battery=Gtk.CheckButton.new_with_label('Показывать заряд мыши в значке трея');battery.set_active(self.battery_enabled);add(content,battery)
+        add(content,text('Использует только текущие данные штатного опроса. При потере связи значение устаревает.','fine',True))
         add(content,text('Системный трей доступен.' if self.tray_ready else 'Хост системного трея не обнаружен. Закрытие завершает программу.','muted',True))
         add(content,text('Щелчок по значку или повторный запуск открывает окно. «Выйти полностью» останавливает программу и фоновый опрос.','fine',True))
         if self.simulation_instance:add(content,text('В деморежиме параметр не сохраняется.','fine',True))
         dlg.show_all();self.dialog_depth+=1
-        try:response=dlg.run();hide=chk.get_active()
+        try:response=dlg.run();hide=chk.get_active();battery_on=battery.get_active()
         finally:self.dialog_depth-=1;dlg.destroy()
         if response==Gtk.ResponseType.REJECT:self.request_exit()
         elif response==Gtk.ResponseType.OK:
             try:
-                if not self.simulation_instance:save_tray_preference(hide)
+                if not self.simulation_instance:save_tray_preference(hide);save_battery_preference(battery_on)
+                if self.battery_enabled!=battery_on:self.battery_enabled=battery_on;self.publish_battery(clear=True)
                 self.hide_on_close=hide;self.notice('Параметр окна сохранён.' if not self.simulation_instance else 'Параметр демо изменён.')
             except OSError as e:self.notice('Не удалось сохранить параметр: '+str(e))
     def before_close(self,*a):
@@ -326,7 +346,7 @@ class Studio:
         return True
     def request_exit(self):
         if self.closed or self.exiting:return
-        self.exiting=True;self.cancel_poll();self.cancel_update_pulse()
+        self.exiting=True;self.cancel_poll();self.cancel_update_pulse();self.stop_focus_monitor()
         if self.busy:
             self.restore();self.notice('Дожидаюсь завершения системного обновления перед выходом.' if self.update_running else 'Завершаю текущую операцию и полностью выхожу. Не отключай устройство.')
             self.win.set_sensitive(False)
@@ -338,7 +358,7 @@ class Studio:
         self.win.destroy()
     def close(self,*a):
         if self.closed:return
-        self.exiting=True;self.closed=True;self.cancel_poll();self.cancel_update_pulse()
+        self.exiting=True;self.closed=True;self.cancel_poll();self.cancel_update_pulse();self.stop_focus_monitor()
         if self.tray is not None:self.tray.stop();self.tray=None
         self.tmp.cleanup()
         if self.application is not None:self.application.quit()
@@ -401,12 +421,13 @@ class Studio:
         self.refresh(); self.schedule_auto(100)
     def disconnect(self):
         if self.busy:return
-        self.auto_enabled=False; self.cancel_poll(); self.state=None; self.dock_state=None
+        self.auto_enabled=False; self.cancel_poll(); self.state=None; self.dock_state=None;self.publish_battery(clear=True)
         self.notice('Отключено от настроек устройства. Автоподключение приостановлено.'); self.refresh()
     def toggle_mode(self):
         if self.busy or self.update_running or self.restart_required or self.simulation_instance or self.exiting:return
         self.cancel_poll()
         self.mode='live' if self.mode=='demo' else 'demo'
+        self.stop_focus_monitor();self.publish_battery(clear=True)
         self.state=None; self.dock_state=None; self.path=None; self.nodes=[]; self.failures=0; self.auto_enabled=self.mode=='live'
         self.notice('Деморежим: USB не используется.' if self.mode=='demo' else 'Демо отключено. Поиск приёмника.')
         self.refresh(); self.schedule_auto(100)
@@ -417,7 +438,7 @@ class Studio:
             self.nodes=[] if err else eligible_devices(result)
             if not any(d['path']==self.path for d in self.nodes):
                 self.path=self.nodes[0]['path'] if len(self.nodes)==1 else None
-                self.state=None; self.dock_state=None
+                self.state=None; self.dock_state=None;self.publish_battery(clear=True)
             self.notice(err or ('Выбери приёмник и нажми «Подключить».' if self.nodes else 'Совместимый приёмник не найден.'))
             self.refresh()
         self.busywork(lambda:cli(['discover']),finish)
@@ -440,6 +461,8 @@ class Studio:
                 elif self.nodes and not self.path:status='Выбери один из совместимых приёмников.'
                 else:status=(obj.get('mouse_error') or obj.get('dock_error') or 'Ожидаю совместимый приёмник.')
                 if not automatic or old!=(self.nodes,self.path,self.state,self.dock_state):self.notice(status)
+            same_dock=bool(self.path and self.path==old[1] and self.dock_state and old[3] and self.dock_state.get('dock_model_id')==old[3].get('dock_model_id'))
+            self.publish_battery(fresh=True,clear=not bool(self.path and (self.state or same_dock)))
             # Don't rebuild inactive settings forms every time battery telemetry changes.
             current=(self.nodes,self.path,self.state,self.dock_state)
             old_nodes,old_path,old_mouse,old_dock=old
@@ -455,7 +478,7 @@ class Studio:
         if self.busy:return
         new=cb.get_active_id()
         if new!=self.path:
-            self.path=new; self.state=None; self.dock_state=None; self.refresh();self.schedule_auto(150)
+            self.path=new; self.state=None; self.dock_state=None;self.publish_battery(clear=True); self.refresh();self.schedule_auto(150)
     @property
     def live(self):return bool(not self.update_running and not self.restart_required and self.mode=='live' and self.state and self.path)
     @property
@@ -466,7 +489,8 @@ class Studio:
         name={'dpi':'DPI','rate':'частоту опроса','lod':'LOD','angle':'коррекцию угла','debounce':'антидребезг','ripple':'сглаживание'}[field]
         if self.mode=='demo':
             self.simstate['rate_hz' if field=='rate' else field]=val
-            if field=='dpi':self.simstate['dpi_y']=val
+            if field=='dpi':
+                self.simstate['dpi_y']=val;self.simstate['dpi_stages'][self.simstate['active_slot']]=[val,val]
             self.notice(f'В примере установлено {val}. На устройство ничего не отправлялось.'); self.refresh(); return
         if not self.live:return
         detail=f'Устройство: {self.path}. '+('В активной ступени изменятся обе оси X и Y.' if field=='dpi' else 'Изменится одна настройка активного профиля.')+' Остальные настройки черновика не отправляются.'
@@ -478,10 +502,11 @@ class Studio:
             else:
                 self.state,verified=res
                 self.notice('Настройка подтверждена повторным чтением.' if verified else 'Отправлено, но новое значение не подтверждено.')
-            self.refresh()
+            self.publish_battery(fresh=True,clear=err is not None);self.refresh()
         self.busywork(lambda:write_setting(path,field,val,prior),done)
     def refresh(self):
         self.progress_widget=None;self.update_progress_label=None
+        self.focus_label=None;self.focus_load_button=None
         clear(self.content)
         for k,b in self.menu.items():
             b.set_sensitive(not (self.update_running or self.restart_required) or k=='updates')
@@ -546,27 +571,53 @@ class Studio:
             elif self.path:add(r,button('Подключить',self.connect,'accent'))
     def show_sensor(self):
         self.heading('Сенсор','Измени нужный параметр. Остальные настройки останутся без изменений.')
-        p=self.panel('Чувствительность и опрос')
         read=self.simstate if self.mode=='demo' else (self.state or {})
-        spin,dpi_value=integer_field(50,42000,50,self.draft['dpi'],'DPI')
-        def apply_field(key):
-            if key=='dpi':
-                n=dpi_value()
-                if n is None:self.notice('DPI: введи число от 50 до 42000 с шагом 50.');return
-                self.draft['dpi']=n
-            self.apply(key)
+        values=dpi_stages.stages(read)
+        p=self.panel('Ступени чувствительности','Выбери ступень для редактирования. Активная ступень самой мыши не переключается.')
+        if values:
+            active=read['active_slot']
+            idx=min(max(0,getattr(self,'selected_stage',active)),len(values)-1)
+            header=add(p,box(False,8))
+            add(header,text('СТУПЕНЬ','eyebrow'));add(header,text('X / Y · DPI','eyebrow'),True)
+            table=add(p,box(True,3))
+            for i,(x,y) in enumerate(values):
+                line=add(table,box(False,8));lab=f'{i+1:02d}';b=button(lab,lambda n=i:self.choose_stage(n));b.get_accessible().set_name(f'Редактировать ступень {i+1}')
+                if i==idx:cls(b,'accent')
+                add(line,b);add(line,text(f'{x} / {y}' if dpi_stages.valid_dpi(x) and dpi_stages.valid_dpi(y) else 'Не подтверждено','mono'),True)
+                if i==active:add(line,text('Активная','fine'))
+            if not (dpi_stages.can_edit(read) and (self.live or self.mode=='demo')):
+                add(p,text('Значения доступны только для чтения: совместимость записи ступеней не подтверждена.','muted',True))
+            else:
+                x,y=values[idx]
+                # The local draft follows the active slot only if the user loads a profile.
+                seed=getattr(self,'profile_dpi_seed',None)
+                if seed is not None and idx==active:x=y=seed
+                add(p,Gtk.Separator())
+                editor=add(p,box(True,6));row=add(editor,box(False,8));add(row,text(f'Редактирование · {idx+1:02d}','field'),True)
+                lock=Gtk.CheckButton.new_with_label('Связать оси');lock.set_active(x==y);add(row,lock)
+                row=add(editor,box(False,8));add(row,text('X'));xfield,xval=integer_field(50,42000,50,x,'DPI по оси X');add(row,xfield,True)
+                add(row,text('Y'));yfield,yval=integer_field(50,42000,50,y,'DPI по оси Y');add(row,yfield,True)
+                def lock_changed(*_):
+                    yfield.set_sensitive(not lock.get_active())
+                    if lock.get_active():yfield.set_text(xfield.get_text())
+                lock.connect('toggled',lock_changed);xfield.connect('changed',lambda *_:lock_changed() if lock.get_active() else None);lock_changed()
+                def submit():
+                    a=xval();b=a if lock.get_active() else yval()
+                    if a is None or b is None:self.notice('DPI: введи число от 50 до 42000 с шагом 50.');return
+                    self.apply_stage(read,idx,a,b)
+                add(editor,text('Диапазон 50–42 000 DPI, шаг 50. Изменяется только выбранная ступень. Независимые оси и неактивные ступени проверены в симуляции, но не на физической мыши.','fine',True))
+                add(editor,button('Применить в демо' if self.mode=='demo' else 'Записать ступень…',submit,'accent')).set_halign(Gtk.Align.START)
+        else:
+            add(p,text('Сначала подключи мышь, чтобы прочитать фактические ступени.','muted',True))
+            spin,val=integer_field(50,42000,50,self.draft['dpi'],'DPI черновика')
+            spin.connect('changed',lambda *_:self.draft.update(dpi=val()) if val() is not None else None)
+            self.line(p,'Локальное значение DPI',spin,'Сохраняется в профиле; не записывается в устройство.')
+        p=self.panel('Частота опроса')
         rate=combo([(n,f'{n} Гц') for n in RATES],self.draft['rate'])
-        rate.connect('changed',lambda q:self.draft.update(rate=int(q.get_active_id())) if q.get_active_id() else None)
-        for key,title,w,actual,desc in [
-            ('dpi','DPI',spin,read.get('dpi'),'Обе оси активной ступени, шаг 50 DPI'),
-            ('rate','Частота опроса',rate,read.get('rate_hz'),'125 Гц – 8000 Гц')]:
-            hint='Сейчас: '+(str(actual)+(' Гц' if key=='rate' else ' DPI') if actual is not None else 'не прочитано')
-            group=box(False,6); add(group,w)
-            action=button('В демо' if self.mode=='demo' else 'Применить',lambda k=key:apply_field(k),'accent' if key=='dpi' else None)
-            action.get_accessible().set_name('Применить: '+title);w.get_accessible().set_name(title)
-            action.set_sensitive(self.mode=='demo' or self.live); add(group,action)
-            self.line(p,title,group,hint+' · '+desc)
-            if key=='dpi':add(p,Gtk.Separator())
+        rate.get_accessible().set_name('Частота опроса');rate.connect('changed',lambda q:self.draft.update(rate=int(q.get_active_id())) if q.get_active_id() else None)
+        group=box(False,6);add(group,rate);action=button('В демо' if self.mode=='demo' else 'Применить',lambda:self.apply('rate'))
+        action.get_accessible().set_name('Применить: Частота опроса');action.set_sensitive(self.mode=='demo' or self.live);add(group,action)
+        actual=read.get('rate_hz');self.line(p,'Частота опроса',group,'Сейчас: '+(f'{actual} Гц' if actual is not None else 'не прочитано')+' · 125–8000 Гц')
         q=self.panel('Трекинг и отклик')
         for key,label,opts in [
             ('lod','Высота отрыва · LOD',[(0,'Низкая'),(1,'Средняя'),(2,'Высокая')]),
@@ -582,6 +633,35 @@ class Studio:
                 self.line(q,label,row,'Сейчас: '+names[actual])
             else:self.line(q,label,text('Не подтверждено','muted'))
         self.line(q,'Энергопотребление',text('Не поддерживается','muted'))
+    def choose_stage(self,index):
+        self.selected_stage=index;self.refresh()
+    def apply_stage(self,read,index,x,y):
+        if self.busy or self.closed or self.exiting or not all(dpi_stages.valid_dpi(v) for v in (x,y)):return
+        pairs=dpi_stages.stages(read)
+        if not dpi_stages.can_edit(read) or not 0<=index<len(pairs):return
+        if self.mode=='demo':
+            self.simstate['dpi_stages'][index]=[x,y]
+            if self.simstate['active_slot']==index:self.simstate.update(dpi=x,dpi_y=y)
+            if self.simstate['active_slot']==index:self.draft['dpi']=x;self.profile_dpi_seed=None
+            self.notice('Ступень изменена в демо. Устройство не используется.');self.refresh();return
+        if not self.live:return
+        try:
+            if dpi_stages.snapshot(self.state)!=dpi_stages.snapshot(read):self.notice('Ступени изменились. Прочитай состояние заново.');return
+        except ValueError as e:self.notice(str(e));return
+        if pairs[index]==(x,y):self.notice('Эти значения уже установлены.');return
+        detail=f'Ступень {index+1}: X/Y {pairs[index][0]}/{pairs[index][1]} → {x}/{y}. Приёмник {self.path}. Будут перепроверены все считанные ступени. Не отключай мышь. Новая функция проверена только в симуляции.'
+        if not self.confirm('Записать ступень DPI?',detail) or self.busy:return
+        path=self.path
+        def done(res,err):
+            if self.path!=path:return
+            if err:self.state=None;self.notice('Не подтверждено. Прочитай состояние заново: '+err)
+            else:
+                self.state,verified=res
+                if verified and read['active_slot']==index:self.draft['dpi']=x;self.profile_dpi_seed=None
+                self.notice('Ступень подтверждена повторным чтением.' if verified else 'Отправлено, но чтение не подтвердило значения. Не повторяй автоматически.')
+            self.publish_battery(fresh=True,clear=err is not None)
+            self.refresh()
+        self.busywork(lambda:dpi_stages.write_stage(path,read,index,x,y),done)
     def show_buttons(self):
         self.heading('Назначения','Черновик на компьютере. Назначения и макросы не записываются в мышь.')
         p=self.panel('Колесо и боковые кнопки')
@@ -632,8 +712,92 @@ class Studio:
             def load():
                 key=select.get_active_id()
                 if key and self.confirm('Заменить текущий черновик?',key):
-                    self.draft=checked(profiles[key]); self.profile=key; self.notice('Профиль загружен в черновик. Записи на мышь не было.'); self.refresh()
+                    self.draft=checked(profiles[key]); self.profile_dpi_seed=self.draft['dpi']; self.profile=key; self.notice('Профиль загружен в черновик. Записи на мышь не было.'); self.refresh()
             row=add(p,box(False,7)); add(row,select,True); add(row,button('Загрузить в редактор',load))
+        self.show_game_profiles(profiles)
+    def stop_focus_monitor(self):
+        if self.focus_timer is not None:
+            GLib.source_remove(self.focus_timer);self.focus_timer=None
+        self.focus_monitor.disable()
+    def focus_tick(self):
+        if self.closed or self.exiting or self.restart_required:
+            self.focus_timer=None;self.focus_monitor.disable();return False
+        if self.focus_label is not None:
+            snap=self.focus_monitor.snapshot()
+            message=snap.detail or {'disabled':'Подбор отключён.','waiting':'Ожидаю активное окно…','no_match':'Нет подходящей привязки.','unavailable':'Hyprland недоступен.','matched':'Профиль найден.'}.get(snap.status,'')
+            if snap.profile:message=f'{snap.app_class or "Приложение"} → {snap.profile}'+(' (последнее совпадение)' if snap.retained else '')
+            self.focus_label.set_text(message)
+            if self.focus_load_button is not None:self.focus_load_button.set_sensitive(bool(not self.busy and not self.restart_required and snap.profile and snap.status=='matched'))
+        return True
+    def show_game_profiles(self,profiles):
+        p=self.panel('Профили приложений','Hyprland: подбирает сохранённый профиль по точному классу активного окна. Настройки мыши сами не изменяются.')
+        try:bindings=load_bindings() if not self.simulation_instance else getattr(self,'demo_bindings',{})
+        except (ValueError,OSError) as e:add(p,text(str(e),'muted',True));return
+        snap=self.focus_monitor.snapshot()
+        enabled=Gtk.CheckButton.new_with_label('Подбирать профиль по классу активного окна');enabled.set_active(snap.enabled);enabled.set_sensitive(self.mode=='live' and not self.simulation_instance)
+        add(p,enabled)
+        self.focus_label=add(p,text('','muted',True));self.focus_load_button=add(p,button('Загрузить предложенный профиль',self.load_suggested_profile));self.focus_load_button.set_halign(Gtk.Align.START)
+        def toggled(w):
+            if w.get_active():
+                try:
+                    self.focus_monitor.enable(bindings)
+                    if self.focus_timer is None:self.focus_timer=GLib.timeout_add(950,self.focus_tick)
+                except (ValueError,RuntimeError) as e:self.notice(str(e));w.set_active(False)
+            else:self.stop_focus_monitor()
+            self.focus_tick()
+        enabled.connect('toggled',toggled)
+        self.focus_tick()
+        if not profiles:
+            add(p,text('Сначала сохрани локальный профиль, чтобы создать привязку.','fine',True));return
+        if bindings:
+            sel=combo([(app,f"{app} → {v['profile']}"+('' if v['enabled'] else ' (откл.)')) for app,v in sorted(bindings.items())],sorted(bindings)[0])
+            sel.get_accessible().set_name('Привязки приложений')
+            self.line(p,'Сохранённые привязки',sel)
+            row=add(p,box(False,8))
+            def change_binding(remove):
+                key=sel.get_active_id()
+                if not key:return
+                data=dict(bindings)
+                if remove:
+                    if not self.confirm('Удалить привязку?',key):return
+                    del data[key]
+                else:data[key]=dict(data[key],enabled=not data[key]['enabled'])
+                self.store_bindings(data)
+            add(row,button('Вкл. / выкл.',lambda:change_binding(False)));add(row,button('Удалить',lambda:change_binding(True)))
+        klass=Gtk.Entry();klass.set_placeholder_text('Например, steam_app_730');klass.set_max_length(128);klass.get_accessible().set_name('Точный класс приложения');add(p,klass)
+        choice=combo([(n,n) for n in sorted(profiles)],sorted(profiles)[0]);choice.get_accessible().set_name('Профиль для приложения')
+        self.line(p,'Локальный профиль',choice)
+        binding_enabled=Gtk.CheckButton.new_with_label('Включить эту привязку');add(p,binding_enabled)
+        def save():
+            try:
+                key,item=validate_binding(klass.get_text().strip(),choice.get_active_id(),binding_enabled.get_active())
+                if key in bindings and not self.confirm('Заменить привязку?',key):return
+                self.store_bindings(dict(bindings,**{key:item}))
+            except (ValueError,OSError) as e:self.notice(str(e))
+        add(p,button('Сохранить привязку',save)).set_halign(Gtk.Align.START)
+        add(p,text('Класс окна можно посмотреть командой hyprctl clients. Учитываются только привязки, которые ты сохранил.','fine',True))
+    def store_bindings(self,data):
+        try:
+            if self.simulation_instance:self.demo_bindings=data
+            else:save_bindings(data)
+            self.focus_monitor.configure(data);self.notice('Привязки сохранены.');self.refresh()
+        except (ValueError,OSError) as e:self.notice(str(e))
+    def load_suggested_profile(self):
+        snap=self.focus_monitor.snapshot()
+        if snap.status!='matched' or not snap.profile:return
+        try:
+            value=load_profiles().get(snap.profile)
+            if value is None:self.notice('Сохранённый профиль больше не найден.');return
+            if self.busy or self.exiting or self.restart_required:return
+            if not self.confirm('Заменить локальный черновик?',snap.profile+' · настройки мыши не меняются.'):return
+            if load_profiles().get(snap.profile)!=value:self.notice('Сохранённый профиль изменился. Выбери его заново.');return
+            # Revalidate the recommendation after the modal before changing local state.
+            current=self.focus_monitor.snapshot()
+            if current.profile!=snap.profile or current.app_class!=snap.app_class:
+                self.notice('Активное приложение изменилось. Сначала выбери профиль заново.');return
+            self.draft=checked(value);self.profile=snap.profile;self.profile_dpi_seed=self.draft['dpi']
+            self.notice('Предложенный профиль загружен только в редактор.');self.navigate('sensor')
+        except (ValueError,OSError) as e:self.notice(str(e))
     def color_picker(self):
         from safe_dialogs import can_show_system_icons
         if not can_show_system_icons(BASE/'app-icon.svg'):
@@ -698,9 +862,108 @@ class Studio:
         if not send.get_sensitive():send.set_tooltip_text(notice)
         add(actions,send)
         if self.media_payload and not issue:add(actions,button('Проверить без USB',self.simulate_media))
+        self.show_media_library()
         q=self.panel('Часы и подсветка')
         self.line(q,'Часы дока',button('Установить время…',self.dock_clock if self.can_sync_clock else None),'Только для подтверждённого дока 1759.')
         self.line(q,'Образец подсветки',self.color_picker(),'Сохраняется в локальный профиль, не записывается на док.')
+    def media_store(self):
+        if self.library is None:
+            pkg=BASE.parent/'dock'
+            if str(pkg) not in sys.path:sys.path.insert(0,str(pkg))
+            self.library=MediaLibrary(Path(self.tmp.name)/'demo-library' if self.simulation_instance else None)
+        return self.library
+    def load_library_index(self,action=None):
+        if self.busy:return
+        self.library_open=True
+        faves,page=self.library_faves,self.library_page
+        def work():
+            store=self.media_store()
+            if action:action(store)
+            items=store.list_items(favorites_only=faves)
+            pg=min(page,max(0,(len(items)-1)//6));records=[]
+            for item in items[pg*6:(pg+1)*6]:
+                try:thumb=store.thumbnail_png(item.id,64)
+                except (OSError,ValueError):thumb=None
+                records.append((item,thumb))
+            return pg,len(items),records,bool(getattr(store,'last_warnings',()))
+        def done(result,err):
+            if err:self.notice('Медиатека: '+err);return
+            self.library_page,self.library_count,self.library_items,warning=result
+            self.library_warning='Некоторые повреждённые записи скрыты.' if warning else ''
+            self.notice('Локальная медиатека обновлена.');self.refresh()
+        self.notice('Читаю локальную медиатеку…');self.busywork(work,done)
+    @staticmethod
+    def library_thumb(raw):
+        if raw is None:return shell_icon('image-x-generic-symbolic',Gtk.IconSize.LARGE_TOOLBAR)
+        import io
+        from PIL import Image
+        with Image.open(io.BytesIO(raw),formats=('PNG',)) as src:image=src.convert('RGBA')
+        pix=GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(image.tobytes()),GdkPixbuf.Colorspace.RGB,True,8,image.width,image.height,image.width*4)
+        return Gtk.Image.new_from_pixbuf(pix)
+    def show_media_library(self):
+        p=self.panel('Библиотека GIF и фото','Сохранённые файлы остаются на компьютере. Открытие не отправляет их на док.')
+        if not self.library_open:
+            add(p,button('Открыть библиотеку',self.load_library_index)).set_halign(Gtk.Align.START);return
+        tools=add(p,box(False,7))
+        add(tools,button('Импорт в библиотеку…',self.library_import))
+        fav=Gtk.CheckButton.new_with_label('Только избранное');fav.set_active(self.library_faves);add(tools,fav)
+        def filter_changed(w):
+            if self.busy:return
+            self.library_faves=w.get_active();self.library_page=0;self.load_library_index()
+        fav.connect('toggled',filter_changed)
+        if self.library_warning:add(p,text(self.library_warning,'muted',True))
+        if not self.library_items:add(p,text('Нет сохранённых файлов в этом разделе.','fine',True))
+        for item,thumb in self.library_items:
+            row=add(p,box(False,9));add(row,self.library_thumb(thumb))
+            labels=add(row,box(True,3),True);add(labels,text(item.name,'field',True));add(labels,text(f'{item.format} · {item.width} × {item.height} · {item.frames} кадр.','fine',True))
+            add(row,button('Открыть',lambda value=item:self.library_select(value)))
+            b=Gtk.MenuButton();b.set_label('…');b.get_accessible().set_name('Действия с '+item.name);add(row,b)
+            pop=Gtk.Popover.new(b);layout=cls(box(True,5),'pop-panel');pop.add(layout)
+            # Bind each popover and item now, not after the loop advances.
+            def invoke(fn,item=item,pop=pop):
+                def run():pop.popdown();fn(item)
+                return run
+            add(layout,button('Убрать из избранного' if item.favorite else 'В избранное',invoke(lambda v:self.load_library_index(lambda store:store.set_favorite(v.id,not v.favorite)))))
+            add(layout,button('Переименовать…',invoke(self.library_rename)))
+            add(layout,button('Удалить…',invoke(self.library_delete)))
+            layout.show_all();b.set_popover(pop)
+        if self.library_count>6:
+            nav=add(p,box(False,7))
+            def pagechange(n):
+                if not self.busy:self.library_page=n;self.load_library_index()
+            add(nav,button('Назад',lambda:pagechange(self.library_page-1) if self.library_page else None) if self.library_page else button('Назад'))
+            add(nav,text(f'{self.library_page+1} / {(self.library_count+5)//6}','fine'),True)
+            add(nav,button('Далее',lambda:pagechange(self.library_page+1)) if (self.library_page+1)*6<self.library_count else button('Далее'))
+    def library_import(self):
+        if self.busy:return
+        path=self.choose('Добавить фото или GIF в библиотеку')
+        if path:self.load_library_index(lambda store:store.import_file(path))
+    def library_select(self,item):
+        if self.busy:return
+        def work():
+            pkg=BASE.parent/'dock'
+            if str(pkg) not in sys.path:sys.path.insert(0,str(pkg))
+            dock=importlib.import_module('aj159_dock')
+            return prepare_dock_asset(self.media_store().source_path(item.id),self.tmp.name,dock)
+        def done(result,err):
+            if err:self.notice('Медиатека: '+err);return
+            previous=self.media_dir
+            self.media_dir,self.media_payload,self.media,self.media_info=result;self.image_source=item.name;self.media_slot=1
+            self.notice(self.media_info.get('transfer_error') or 'Файл открыт из библиотеки. На док ничего не отправлено.');self.refresh()
+            if previous:shutil.rmtree(previous,ignore_errors=True)
+        self.busywork(work,done)
+    def library_rename(self,item):
+        if self.busy:return
+        dlg=Gtk.Dialog(title='Переименовать файл в библиотеке',transient_for=self.win,modal=True)
+        dlg.add_buttons('Отмена',Gtk.ResponseType.CANCEL,'Сохранить',Gtk.ResponseType.OK)
+        e=Gtk.Entry();e.set_text(item.name);e.set_max_length(120);e.get_accessible().set_name('Название файла');dlg.get_content_area().add(e);dlg.show_all()
+        self.dialog_depth+=1
+        try:ok=dlg.run()==Gtk.ResponseType.OK;name=e.get_text()
+        finally:self.dialog_depth-=1;dlg.destroy()
+        if ok:self.load_library_index(lambda store:store.rename(item.id,name))
+    def library_delete(self,item):
+        if not self.busy and self.confirm('Удалить локальную копию?',item.name+' · исходный файл и содержимое дока не изменятся.'):
+            self.load_library_index(lambda store:store.delete(item.id,confirmed=True))
     @property
     def can_sync_clock(self):
         return self.live and self.state.get('clock_write') is True and self.state.get('dock_model_id')==1759
@@ -863,7 +1126,7 @@ class Studio:
     def install_app_update(self):
         if self.busy or self.exiting or self.closed or not self.can_install_update():return
         release=self.app_release;was_auto=self.auto_enabled
-        self.cancel_poll();self.auto_enabled=False;self.state=None;self.dock_state=None
+        self.cancel_poll();self.auto_enabled=False;self.state=None;self.dock_state=None;self.stop_focus_monitor();self.publish_battery(clear=True)
         self.update_running=True;self.update_success=False;self.update_stage='authorizing';self.update_fraction=None;self.page='updates'
         self.notice('Подтверди установку в системном окне Polkit.');self.refresh()
         def pulse():
