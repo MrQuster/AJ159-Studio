@@ -9,7 +9,7 @@ A native Linux control panel for the AJAZZ AJ159 Apex mouse and its 8K receiver 
 The [v0.2.0 release](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.2.0) includes a one-command installer with pinned SHA-256 checks. Copy this command as a normal user:
 
 ```sh
-sh -c 'set -eu; d=$(mktemp -d); trap "rm -rf -- \"$d\"" EXIT; cd "$d"; curl -fsSL --proto "=https" --proto-redir "=https" "https://github.com/MrQuster/AJ159-Studio/releases/download/v0.2.0/install.sh" -o install.sh; curl -fsSL --proto "=https" --proto-redir "=https" "https://github.com/MrQuster/AJ159-Studio/releases/download/v0.2.0/SHA256SUMS" -o sums; grep -E "^[0-9a-f]{64}  install[.]sh$" sums > installer.sha256; test "$(wc -l < installer.sha256)" -eq 1; sha256sum -c --strict installer.sha256; sh ./install.sh'
+sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.2.0/install.sh -o "$f"; printf "%s  %s\n" 4b02a4c949929ba9382f1fea805eed9bb9cab6c9516708b1c675a35788920bd4 "$f" | sha256sum --check --strict; sh "$f"'
 ```
 
 Manual package install:
