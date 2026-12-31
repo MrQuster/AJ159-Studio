@@ -6,19 +6,17 @@ A native Linux control panel for the AJAZZ AJ159 Apex mouse and its 8K receiver 
 
 ## Install on Arch Linux x86_64
 
-Install in one command with pinned SHA-256 checks:
+The [v0.1.3 release](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.3) includes a one-command installer with pinned SHA-256 checks. Alternatively, download the Arch package and install it:
 
 ```sh
-sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.2/install.sh -o "$f"; printf "%s  %s\n" 01373d5d77210adc921c4905a4c7151047ac1b76bb26dbfa1ba1ea4be24d0298 "$f" | sha256sum --check --strict; sh "$f"'
-```
-
-Or download the [Arch package](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.2):
-
-```sh
-sudo pacman -U ./aj159-studio-0.1.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./aj159-studio-0.1.3-1-x86_64.pkg.tar.zst
 ```
 
 Launch AJ159 Studio from your menu or run `aj159-studio`. Reconnect the receiver after installation so its scoped udev rule takes effect. Do not run the GUI as root.
+
+### Update from the app
+
+Click **Check for updates**, review the release and choose **Update**. The installed helper requests one normal administrator authorization through polkit and independently fetches and verifies the newer AJ159 Studio Arch package. It accepts only the stable release tag and numeric package revision, not user-supplied packages. It checks the official repository, package SHA-256 against GitHub metadata and SHA256SUMS, package name/version/architecture with pacman, and current installed version. The app pauses device activity while installing and asks you to restart after completion. No passwords are handled by Studio; no update is installed automatically on a check. Install v0.1.3 once using the SHA-pinned release command to enable this feature. The release digest is integrity evidence, not an independent publisher signature. Firmware, dock bootloader and mouse remain untouched.
 
 ### Background and tray
 
@@ -31,7 +29,7 @@ Closing the window can keep Studio in a compatible StatusNotifierItem (SNI) tray
 | Wireless receiver detection | Automatic discovery and guarded status refresh |
 | DPI and polling rate | Guarded read and change with readback |
 | LOD, angle snapping, debounce, ripple correction | Read and guarded change with readback |
-| Application updates | Explicit GitHub release check/download with SHA-256 and approval via pacman |
+| Application updates | Explicit in-app Update; independently verified GitHub package installed after admin authentication |
 | Battery | Read, where supported |
 | Dock clock | Explicit sync on dock ID 1759; verify on the display |
 | Profiles, buttons and macros | Local editing only |

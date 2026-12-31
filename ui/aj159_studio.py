@@ -6,6 +6,7 @@ from pathlib import Path
 from studio_model import (DEFAULT,RATES,BUTTONS,ACTIONS,KEYS,checked,save_profile,load_profiles,
                           cli,eligible_devices,read_device,write_setting,sync_clock,node,dock_status,probe_receiver,reconnect_delay,load_tray_preference,save_tray_preference)
 import app_updates
+import app_install
 BASE=Path(__file__).resolve().parent
 PAGES=(('overview','Обзор','input-mouse-symbolic'),('sensor','Сенсор','preferences-system-symbolic'),
        ('buttons','Кнопки и макрос','input-keyboard-symbolic'),('profiles','Профили','folder-symbolic'),
@@ -76,7 +77,8 @@ class Studio:
             except (ValueError,OSError):self.hide_on_close=False
         self.path=None; self.nodes=[]; self.state=None; self.dock_state=None; self.page='overview'
         self.auto_enabled=not sim; self.poll_id=None; self.failures=0; self.dialog_depth=0; self.transfer_busy=False
-        self.app_release=None; self.app_downloaded=None; self.update_message='Проверка не выполнялась.'
+        self.app_release=None;self.update_message='Проверка не выполнялась.'
+        self.update_running=False;self.restart_required=False;self.update_success=False;self.update_stage='';self.update_fraction=None;self.update_pulse_id=None;self.progress_widget=None;self.update_progress_label=None
         self.draft=checked(DEFAULT); self.profile='Новый профиль'; self.valid_profiles={}
         self.image_source=None; self.media=None; self.media_info=None; self.tmp=tempfile.TemporaryDirectory(prefix='aj159-ui-')
         self.fw={}; self.message='Деморежим: образец, без записи на USB.' if sim else 'Для чтения настроек выбери приёмник.'
@@ -139,9 +141,9 @@ class Studio:
         return True
     def request_exit(self):
         if self.closed or self.exiting:return
-        self.exiting=True;self.cancel_poll()
+        self.exiting=True;self.cancel_poll();self.cancel_update_pulse()
         if self.busy:
-            self.restore();self.notice('Завершаю текущую операцию и полностью выхожу. Не отключай устройство.')
+            self.restore();self.notice('Дожидаюсь завершения системного обновления перед выходом.' if self.update_running else 'Завершаю текущую операцию и полностью выхожу. Не отключай устройство.')
             self.win.set_sensitive(False)
         else:self.finish_exit()
     def finish_exit(self):
@@ -151,7 +153,7 @@ class Studio:
         self.win.destroy()
     def close(self,*a):
         if self.closed:return
-        self.exiting=True;self.closed=True;self.cancel_poll()
+        self.exiting=True;self.closed=True;self.cancel_poll();self.cancel_update_pulse()
         if self.tray is not None:self.tray.stop();self.tray=None
         self.tmp.cleanup()
         if self.application is not None:self.application.quit()
@@ -159,7 +161,7 @@ class Studio:
     def notice(self,s):
         self.message=str(s); self.status.set_text(self.message)
     def busywork(self,worker,done):
-        if self.closed or self.exiting:return
+        if self.closed or self.exiting or self.restart_required:return
         if self.busy: self.notice('Текущая операция ещё не завершена.'); return
         self.busy=True; self.mode_btn.set_sensitive(False); self.auto_btn.set_sensitive(False)
         def run():
@@ -182,7 +184,7 @@ class Studio:
             GLib.source_remove(self.poll_id); self.poll_id=None
     def schedule_auto(self,delay=None):
         self.cancel_poll()
-        if self.closed or self.exiting or self.mode!='live' or not self.auto_enabled:return
+        if self.closed or self.exiting or self.update_running or self.restart_required or self.mode!='live' or not self.auto_enabled:return
         def tick():
             self.poll_id=None
             if self.closed or self.exiting:return False
@@ -192,7 +194,7 @@ class Studio:
             return False
         self.poll_id=GLib.timeout_add(delay if delay is not None else reconnect_delay(self.failures,bool(self.state and self.dock_state)),tick)
     def toggle_auto(self):
-        if self.busy or self.mode!='live':return
+        if self.busy or self.update_running or self.restart_required or self.mode!='live':return
         self.auto_enabled=not self.auto_enabled
         self.failures=0
         self.notice('Автоподключение включено.' if self.auto_enabled else 'Автоподключение отключено. Текущий сеанс можно завершить вручную.')
@@ -202,7 +204,7 @@ class Studio:
         self.auto_enabled=False; self.cancel_poll(); self.state=None; self.dock_state=None
         self.notice('Отключено от настроек устройства. Автоподключение приостановлено.'); self.refresh()
     def toggle_mode(self):
-        if self.busy or self.simulation_instance or self.exiting:return
+        if self.busy or self.update_running or self.restart_required or self.simulation_instance or self.exiting:return
         self.cancel_poll()
         self.mode='live' if self.mode=='demo' else 'demo'
         self.state=None; self.dock_state=None; self.path=None; self.nodes=[]; self.failures=0; self.auto_enabled=self.mode=='live'
@@ -255,9 +257,9 @@ class Studio:
         if new!=self.path:
             self.path=new; self.state=None; self.dock_state=None; self.refresh();self.schedule_auto(150)
     @property
-    def live(self):return bool(self.mode=='live' and self.state and self.path)
+    def live(self):return bool(not self.update_running and not self.restart_required and self.mode=='live' and self.state and self.path)
     @property
-    def dock_live(self):return bool(self.mode=='live' and self.dock_state and self.path)
+    def dock_live(self):return bool(not self.update_running and not self.restart_required and self.mode=='live' and self.dock_state and self.path)
     def apply(self,field,selected=None):
         if self.busy:return
         val=self.draft[field] if selected is None else selected
@@ -284,12 +286,14 @@ class Studio:
             self.refresh()
         self.busywork(lambda:write_setting(path,field,val,prior),done)
     def refresh(self):
+        self.progress_widget=None;self.update_progress_label=None
         clear(self.content)
         for k,b in self.menu.items():
+            b.set_sensitive(not (self.update_running or self.restart_required) or k=='updates')
             if k==self.page:cls(b,'active')
             else:b.get_style_context().remove_class('active')
-        self.mode_btn.set_label('Демо · без USB' if self.simulation_instance else ('Выйти из демо' if self.mode=='demo' else 'Деморежим'));self.mode_btn.set_sensitive(not self.simulation_instance and not self.busy)
-        self.auto_btn.set_label('Автоподкл.: вкл.' if self.auto_enabled else 'Автоподкл.: выкл.');self.auto_btn.set_sensitive(self.mode=='live' and not self.busy)
+        self.mode_btn.set_label('Демо · без USB' if self.simulation_instance else ('Выйти из демо' if self.mode=='demo' else 'Деморежим'));self.mode_btn.set_sensitive(not self.simulation_instance and not self.busy and not self.update_running and not self.restart_required)
+        self.auto_btn.set_label('Автоподкл.: вкл.' if self.auto_enabled else 'Автоподкл.: выкл.');self.auto_btn.set_sensitive(self.mode=='live' and not self.busy and not self.update_running and not self.restart_required)
         heading=add(self.content,box(False,9)); add(heading,text('Устройства  /  AJ159 Apex','muted'),True)
         badge=cls(text('Демо · без USB' if self.mode=='demo' else ('Мышь и док' if self.live and self.dock_live else ('Мышь подключена' if self.live else ('Док подключён' if self.dock_live else 'Не подключено')))),'chip')
         if not (self.live or self.dock_live):cls(badge,'warn')
@@ -528,51 +532,94 @@ class Studio:
                 if os.path.exists(tmp):os.unlink(tmp)
             self.notice('Копия сохранена: '+path)
         except OSError as e:self.notice('Ошибка сохранения: '+str(e))
+    def can_install_update(self):
+        return bool(not self.simulation_instance and self.mode=='live' and not self.update_running and not self.restart_required
+                    and app_install.available(BASE) and self.app_release and self.app_release.latest)
+    def cancel_update_pulse(self):
+        if self.update_pulse_id is not None:
+            GLib.source_remove(self.update_pulse_id);self.update_pulse_id=None
+    def progress_caption(self):
+        names={'authorizing':'Ожидаю системного подтверждения','checking':'Проверка релиза и пакета',
+               'downloading':'Скачивание пакета','verifying':'Проверка контрольной суммы и версии',
+               'installing':'Установка через pacman','complete':'Подтверждение установленной версии'}
+        caption=names.get(self.update_stage,'Обновление')
+        if self.update_stage=='downloading' and self.update_fraction is not None:
+            caption+=f' · {round(self.update_fraction*100)}%'
+        return caption
+    def paint_progress(self):
+        if self.update_progress_label is not None:self.update_progress_label.set_text(self.progress_caption())
+        if self.progress_widget is not None:
+            if self.update_fraction is None:self.progress_widget.pulse()
+            else:self.progress_widget.set_fraction(self.update_fraction)
     def show_updates(self):
-        self.heading('Обновления приложения','Новые версии программы с GitHub. Прошивки мыши и дока здесь не меняются.')
+        self.heading('Обновления приложения','Обновление AJ159 Studio. Не меняет прошивки мыши и док-станции.')
         p=self.panel('AJ159 Studio')
-        self.line(p,'Установленная версия',text(app_updates.VERSION,'mono'))
-        self.line(p,self.update_message,button('Проверить',self.check_app_update,'accent'))
+        self.line(p,'Текущая версия программы',text(app_updates.VERSION,'mono'))
+        if self.restart_required:
+            q=self.panel('Обновление установлено' if self.update_success else 'Требуется перезапуск',self.update_message)
+            add(q,button('Закрыть приложение',self.request_exit,'accent'))
+            add(q,text('Открой AJ159 Studio заново, чтобы продолжить работу.','muted',True))
+            return
+        if self.update_running:
+            q=self.panel('Выполняется системное обновление','До запуска можно отменить системный запрос авторизации. Установка пакета после запуска не прерывается.')
+            self.update_progress_label=add(q,text(self.progress_caption(),'subhead',True))
+            self.progress_widget=add(q,Gtk.ProgressBar());self.progress_widget.set_show_text(False);self.paint_progress()
+            add(q,text('Фоновый опрос устройства приостановлен.','fine',True))
+            return
+        self.line(p,self.update_message,button('Проверить',self.check_app_update if not self.busy else None,'accent'))
         if self.app_release:
             r=self.app_release
             self.line(p,'Последний релиз',text(r.tag,'mono'))
             if r.latest and r.package:
-                self.line(p,'Пакет Arch Linux x86_64',button('Скачать пакет…',self.download_app_update if app_updates.is_arch() else None,'accent'),r.package.name)
-                if not app_updates.is_arch():add(p,text('Скачивание управляется только в Arch Linux x86_64.','fine'))
+                q=self.panel('Доступно обновление',
+                    f'{r.tag[1:]} · {r.package.size/1048576:.2f} МБ · Arch Linux x86_64')
+                add(q,text('Программа сама скачает официальный пакет, проверит SHA-256 и установит его после системной авторизации.','muted',True))
+                add(q,button('Установить обновление',self.install_app_update if self.can_install_update() else None,'accent'))
+                if not self.can_install_update():
+                    add(q,text('Для установки нужна установленная версия AJ159 Studio на Arch Linux x86_64 и системный помощник Polkit. Деморежим не устанавливает пакеты.','fine',True))
             notes=Gtk.Expander(label='Заметки к релизу')
             view=Gtk.TextView();view.set_editable(False);view.set_cursor_visible(False);view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
             view.get_buffer().set_text(r.notes or 'Нет заметок.')
             sc=Gtk.ScrolledWindow();sc.set_size_request(-1,140);sc.add(view);notes.add(sc);add(p,notes)
-        if self.app_downloaded:
-            f=self.app_downloaded
-            q=self.panel('Пакет скачан и проверен','SHA-256 файла совпал с метаданными GitHub и опубликованным SHA256SUMS. Подпись издателя не проверяется. Установка не запускалась.')
-            add(q,text(str(f),'muted',True))
-            command='sudo pacman -U -- '+shlex.quote(str(f))
-            self.line(q,'Установка через терминал',button('Скопировать команду',lambda:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(command,-1)))
-            add(q,text(command,'mono',True))
     def check_app_update(self):
-        if self.busy:return
+        if self.busy or self.update_running or self.restart_required:return
         self.notice('Проверяю публичный релиз GitHub…')
         def done(release,err):
-            self.app_release=release; self.app_downloaded=None
-            self.update_message=('Не удалось проверить: '+err[:150]) if err else ('Доступно обновление.' if release.latest else 'У тебя актуальная версия или новее.')
+            self.app_release=release
+            self.update_message=('Не удалось проверить: '+err[:150]) if err else ('Доступна новая версия.' if release.latest else 'У тебя актуальная версия или новее.')
             self.notice(self.update_message);self.refresh()
         self.busywork(app_updates.latest,done)
-    def download_app_update(self):
-        if self.busy or not self.app_release or not self.app_release.latest or not app_updates.is_arch():return
-        release=self.app_release
-        dlg=Gtk.FileChooserDialog(title='Папка для пакета обновления',transient_for=self.win,action=Gtk.FileChooserAction.SELECT_FOLDER)
-        dlg.add_buttons('Отмена',Gtk.ResponseType.CANCEL,'Скачать',Gtk.ResponseType.OK)
-        self.dialog_depth+=1
-        try:response=dlg.run();folder=dlg.get_filename()
-        finally:self.dialog_depth-=1;dlg.destroy()
-        if response!=Gtk.ResponseType.OK or not folder:return
-        self.notice('Скачиваю и сверяю контрольную сумму…')
-        def done(f,err):
-            if err:self.notice('Пакет не сохранён: '+err)
-            else:self.app_downloaded=f;self.notice('Пакет проверен и сохранён. Установка — вручную.')
-            self.refresh()
-        self.busywork(lambda:app_updates.download(release,Path(folder)/release.package.name),done)
+    def install_app_update(self):
+        if self.busy or self.exiting or self.closed or not self.can_install_update():return
+        release=self.app_release;was_auto=self.auto_enabled
+        self.cancel_poll();self.auto_enabled=False;self.state=None;self.dock_state=None
+        self.update_running=True;self.update_success=False;self.update_stage='authorizing';self.update_fraction=None;self.page='updates'
+        self.notice('Подтверди установку в системном окне Polkit.');self.refresh()
+        def pulse():
+            if self.closed or self.exiting or not self.update_running:
+                self.update_pulse_id=None;return False
+            self.paint_progress();return True
+        self.update_pulse_id=GLib.timeout_add(160,pulse)
+        def progress(event):
+            def change():
+                if not self.closed and not self.exiting and self.update_running:
+                    self.update_stage=event['stage']
+                    self.update_fraction=event['received_bytes']/event['total_bytes'] if 'received_bytes' in event else None
+                    self.paint_progress();self.notice(self.progress_caption())
+                return False
+            GLib.idle_add(change)
+        def done(result,err):
+            self.cancel_update_pulse();self.update_running=False
+            self.update_success=bool(not err and result and result.ok)
+            # A failed/interrupted package transaction is also a reason to reopen
+            # the application, not to continue accessing potentially replaced files.
+            self.restart_required=bool(err or (result and result.restart_required))
+            if self.update_success:self.update_message=f'Версия {result.version} установлена. Перезапусти AJ159 Studio.'
+            else:self.update_message='Обновление не завершено: '+(err or (result.message if result else 'Неожиданный ответ модуля обновления.'))
+            self.notice(self.update_message);self.refresh()
+            if not self.restart_required:
+                self.auto_enabled=was_auto;self.refresh();self.schedule_auto(250)
+        self.busywork(lambda:app_install.install_release(release,BASE,progress),done)
     def show_firmware(self):
         self.heading('Прошивки','Официальные образы для мыши и дока проверяются отдельно.')
         for key,title,desc in [('mouse','Прошивка мыши','Только заводской образ для точной ревизии мыши.'),('dock','Прошивка дока','Радиоприёмник и контроллер дисплея могут обновляться раздельно.')]:

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>AJ159 Studio</vendor>
+  <vendor_url>https://github.com/MrQuster/AJ159-Studio</vendor_url>
+  <action id="io.github.MrQuster.AJ159Studio.update">
+    <description>Install a verified AJ159 Studio application update</description>
+    <description xml:lang="ru">Установить проверенное обновление AJ159 Studio</description>
+    <message>Administrator authentication is required to install the AJ159 Studio application update.</message>
+    <message xml:lang="ru">Для установки обновления AJ159 Studio требуется подтверждение администратора.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/aj159-studio/update-helper</annotate>
+  </action>
+</policyconfig>

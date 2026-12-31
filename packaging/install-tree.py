@@ -17,9 +17,11 @@ def wrapper(name,relative):
     out.write_text('#!/bin/sh\nset -eu\nself=$(/usr/bin/realpath -- "$0")\nusr=${self%/bin/*}\nexec /usr/bin/python3 -I -B "$usr/share/aj159-studio/launch.py" '+relative+' "$@"\n'); out.chmod(0o755)
 root='usr/share/aj159-studio/'
 put(a.binary,'usr/bin/aj159ctl',0o755)
-for f in ['aj159_studio.py','style.css','studio_model.py','app_updates.py','studio_tray.py','tray.svg','device.svg']:put(src/'ui'/f,root+'ui/'+f)
+for f in ['aj159_studio.py','style.css','studio_model.py','app_updates.py','app_install.py','studio_tray.py','tray.svg','device.svg']:put(src/'ui'/f,root+'ui/'+f)
 put(src/'dock/aj159_dock.py',root+'dock/aj159_dock.py')
 put(src/'updater/aj159_update.py',root+'updater/aj159_update.py')
+put(src/'updater/root_update.py','usr/lib/aj159-studio/update-helper',0o755)
+put(src/'packaging/io.github.MrQuster.AJ159Studio.update.policy','usr/share/polkit-1/actions/io.github.MrQuster.AJ159Studio.update.policy')
 put(src/'packaging/launch.py',root+'launch.py')
 put(src/'ui/device.svg','usr/share/icons/hicolor/scalable/apps/aj159-studio.svg')
 put(src/'packaging/aj159-studio.desktop','usr/share/applications/aj159-studio.desktop')
