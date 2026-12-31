@@ -1,0 +1,7 @@
+# User-session access for the exact AJ159 Apex receiver/interface supported here.
+# Recheck VID/PID/revision/number/usage/report shape/model in aj159ctl.
+ACTION=="remove", GOTO="aj159_studio_end"
+SUBSYSTEM!="hidraw", GOTO="aj159_studio_end"
+ATTRS{idVendor}=="3151", ATTRS{idProduct}=="5007", ATTRS{bcdDevice}=="0300", IMPORT{builtin}="usb_id"
+ENV{ID_VENDOR_ID}=="3151", ENV{ID_MODEL_ID}=="5007", ENV{ID_REVISION}=="0300", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"
+LABEL="aj159_studio_end"

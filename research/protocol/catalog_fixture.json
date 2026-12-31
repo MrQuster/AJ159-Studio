@@ -1,0 +1,115 @@
+{
+  "purpose": "Factual records observed in versioned public catalogs; minimal positive and negative identification fixtures, not an access, write or firmware allowlist. Missing rows were not copied, not proof of absence.",
+  "sources": [
+    {
+      "driverGeneration": "webdriver",
+      "url": "https://qmk.top/assets/json/webdriver-supported-devices.BO6e7UZ3.json",
+      "sha256": "1d3fa00b2575ca8e893631cfbe019f19a70a501cf6eb06768c68873b689ea41a",
+      "records": [
+        {
+          "id": 1754,
+          "vid": 12625,
+          "pid": 16422,
+          "displayName": "AJ159 PRO",
+          "type": "mouse",
+          "company": "AJAZZMOUSE",
+          "usagePage": 65535,
+          "usage": 2
+        },
+        {
+          "id": 1755,
+          "vid": 12625,
+          "pid": 16422,
+          "displayName": "AJ159 APEX",
+          "type": "mouse",
+          "company": "AJAZZMOUSE",
+          "usagePage": 65535,
+          "usage": 2
+        },
+        {
+          "id": 2349,
+          "vid": 12625,
+          "pid": 16422,
+          "displayName": "AJ159 APEX",
+          "type": "mouse",
+          "company": "AJAZZMOUSE",
+          "usagePage": 65535,
+          "usage": 2
+        },
+        {
+          "id": 1759,
+          "vid": 12625,
+          "pid": 20487,
+          "displayName": "APEX",
+          "type": "dangle",
+          "company": "AJAZZMOUSE",
+          "usagePage": 65535,
+          "usage": 2
+        },
+        {
+          "id": 2350,
+          "vid": 12625,
+          "pid": 20487,
+          "displayName": "APEX",
+          "type": "dangle",
+          "company": "AJAZZMOUSE",
+          "usagePage": 65535,
+          "usage": 2
+        },
+        {
+          "id": 1770,
+          "vid": 12625,
+          "pid": 20487,
+          "displayName": "SNX-G18",
+          "type": "dangle",
+          "company": "SNX",
+          "usagePage": 65535,
+          "usage": 2
+        }
+      ]
+    },
+    {
+      "driverGeneration": "v4",
+      "url": "https://qmk.top/v4/supported-devices.json",
+      "sha256": "77f043d454f9f798ec17d43ae4a00d577fc0f1f417598b44e0e3caed8cad752e",
+      "records": [
+        {
+          "id": 1754,
+          "vid": 12625,
+          "pid": 16422,
+          "displayName": "AJ159 PRO"
+        },
+        {
+          "id": 1755,
+          "vid": 12625,
+          "pid": 16422,
+          "displayName": "AJ159 APEX"
+        },
+        {
+          "id": 1759,
+          "vid": 12625,
+          "pid": 20487,
+          "displayName": "APEX"
+        },
+        {
+          "id": 3346,
+          "vid": 12625,
+          "pid": 16422,
+          "displayName": "AJ159 APEX"
+        },
+        {
+          "id": 3347,
+          "vid": 12625,
+          "pid": 20487,
+          "displayName": "AJ159 APEX"
+        },
+        {
+          "id": 3806,
+          "vid": 12625,
+          "pid": 16422,
+          "displayName": "AJ159 APEX"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+[package]
+name = "aj159ctl"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+description = "Guarded AJAZZ AJ159 Apex settings for Linux"
+publish = false
+
+[profile.release]
+strip = true

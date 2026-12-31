@@ -1,0 +1,28 @@
+window, .bg { background: #101820; color: #eef5f4; }
+.rail {background: #141e27; padding: 20px 12px; border-right: 1px solid #293641;}
+.brand {font: bold 21px Sans; color: #eaf7f3;}
+.mono, .eyebrow { font: bold 10px Monospace; color:#78d9cd; letter-spacing: 1.1px; }
+.title {font: bold 27px Sans; color: #f0f8f6;}
+.subhead {font: bold 17px Sans; color: #edf5f3;}
+.muted {color:#a9b9bf;}
+.fine {color:#a9b9bf; font-size: 11px;}
+.panel {background: #18232d; border:1px solid #31414c; border-radius:9px; padding:14px;}
+.hero {background: #1a2b34; border:1px solid #38635e; border-radius:9px; padding:15px 17px;}
+.metric {font: bold 23px Sans; color:#effbf7;}
+.chip {background:#203d37; color:#a6ebca; border:1px solid #35594e; border-radius:12px; padding:4px 10px; font: bold 11px Sans;}
+.chip.warn {background:#3e3324; border-color:#635033; color:#efcb89;}
+button {background-image:none; background:#273641; color:#ecf3f1; border:1px solid #43545d; border-radius:7px; padding:7px 13px; box-shadow:none; text-shadow:none;}
+button:hover {background:#354b55; border-color:#63827d;}
+button:checked {background:#24564f; color:#c8fff1; border-color:#549c8b;}
+button:disabled, spinbutton:disabled {background: #202a32; color: #87969c; border-color: #34424a;}
+.nav {padding:10px 10px; background:transparent; border-color:transparent; font-size:13px;}
+.nav.active {color:#96e8d6; background:#203b3b; border-color:#2c514d;}
+.accent {background:#83dfcb; color:#112923; border-color:#8ae7d2; font-weight:bold;}
+.accent:hover {background:#a3efdf; color:#0a2520;}
+entry, spinbutton, combobox button, textview text {background: #111b23; color:#edf5f2; border-color: #3d5058;}
+.status {background:#132029; border-top:1px solid #2a3943; padding:9px 18px; color:#bed0d1;}
+separator {background:#354650;}
+list, row {background:#15212b; color:#e7f2ee;}
+
+button:focus {outline-color:#83dfcb; outline-style:solid; outline-width:1px; outline-offset:-3px;}
+.accent:disabled {background:#25343a; color:#87969c; border-color:#34424a;}

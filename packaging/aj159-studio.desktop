@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AJ159 Studio
+GenericName=AJ159 Apex mouse control panel
+GenericName[ru]=Настройка мыши AJ159 Apex
+Comment=Local profiles, mouse settings and dock media previews
+Comment[ru]=Локальные профили, настройки мыши и подготовка GIF для док-станции
+Exec=aj159-studio
+TryExec=aj159-studio
+Icon=aj159-studio
+Categories=Settings;HardwareSettings;
+Keywords=AJAZZ;APEX;mouse;DPI;dock;
+Terminal=false
+StartupNotify=true

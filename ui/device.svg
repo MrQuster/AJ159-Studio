@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="274" height="144" viewBox="0 0 274 144">
+<defs><pattern id="g" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="0.8" fill="#548785"/></pattern><linearGradient id="shell" x2=".7" y2="1"><stop stop-color="#41696a"/><stop offset="1" stop-color="#10252e"/></linearGradient></defs>
+<rect x="0" width="274" height="144" fill="url(#g)" opacity=".6"/>
+<g transform="translate(69 70) rotate(23)" fill="url(#shell)" stroke="#9fe8d4" stroke-width="1.8" stroke-linejoin="round">
+<path d="M-29,-21 C-29,-39 -17,-54 1,-55 C20,-56 29,-44 30,-26 L32,15 C33,40 22,55 1,56 C-22,57 -34,41 -33,16Z"/>
+<path d="M0,-53 L1,-8 M-29,-8 Q1,1 30,-8" fill="none"/><rect x="-4" y="-34" width="8" height="16" rx="4" fill="#91e1cd"/><path d="M-29,-2 L-33,7 M-32,10 L-34,16"/></g>
+<g transform="translate(192 78)" fill="#244345" stroke="#76b9a9" stroke-width="1.5" stroke-linejoin="round">
+<path d="M-39,14 L-28,-20 18,-40 38,-25 34,19 -12,36Z"/><path d="M-39,14 L-12,30 34,13 M-28,-20 L-5,-5 38,-25 M-5,-5 L-12,30" fill="none"/><path d="M-8,10 L22,-4 20,8 -10,21Z" fill="#11272e"/><path d="M-3,14 L1,9 4,12 8,3 10,6 15,4" stroke="#9de5bf" fill="none"/></g>
+</svg>

@@ -1,0 +1,109 @@
+"""Local profiles and a fail-closed bridge to aj159ctl. No desktop dependencies."""
+from __future__ import annotations
+import json, os, re, shutil, subprocess, tempfile
+from pathlib import Path
+
+RATES = (125, 250, 500, 1000, 2000, 4000, 8000)
+BUTTONS = ('middle', 'back', 'forward')
+ACTIONS = ('default', 'middle', 'back', 'forward', 'dpi_cycle', 'macro')
+DEFAULT = dict(dpi=1600, rate=1000, color='#74DED1',
+               mapping=dict.fromkeys(BUTTONS,'default'), macro=[])
+KEYS = tuple('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') + ('SPACE','ENTER','TAB','ESC','SHIFT','CTRL','ALT')
+def checked(p):
+    if not isinstance(p, dict): raise ValueError('Некорректный профиль')
+    dpi,rate=p.get('dpi'),p.get('rate')
+    if type(dpi) is not int or not 50 <= dpi <= 42000 or dpi % 50: raise ValueError('DPI: 50–42000, шаг 50')
+    if type(rate) is not int or rate not in RATES: raise ValueError('Некорректная частота')
+    rgb=p.get('color')
+    if not isinstance(rgb,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',rgb): raise ValueError('Ожидается цвет #RRGGBB')
+    mapping=p.get('mapping'); macro=p.get('macro')
+    if not isinstance(mapping,dict) or set(mapping)!=set(BUTTONS) or any(v not in ACTIONS for v in mapping.values()): raise ValueError('Некорректное назначение кнопок')
+    if not isinstance(macro,list) or len(macro)>64: raise ValueError('Не больше 64 действий в макросе')
+    sequence=[]
+    for s in macro:
+        if not isinstance(s,(list,tuple)) or len(s)!=2 or s[0] not in KEYS or type(s[1]) is not int or not 0<=s[1]<=5000: raise ValueError('Некорректный шаг макроса')
+        sequence.append(list(s))
+    return dict(dpi=dpi,rate=rate,color=rgb.upper(),mapping=dict(mapping),macro=sequence)
+def validname(s):
+    if not isinstance(s,str) or not 1 <= len(s.strip()) <= 48 or any(ord(c)<32 for c in s) or any(c in s for c in '/\\'): raise ValueError('Название профиля: 1–48 знаков без слешей')
+    return s.strip()
+def profile_path():
+    p=os.environ.get('XDG_CONFIG_HOME','')
+    return (Path(p) if p and os.path.isabs(p) else Path.home()/'.config')/'aj159-studio'/'profiles.json'
+def load_profiles(path=None):
+    path=Path(path) if path else profile_path()
+    if not path.exists(): return {}
+    if path.stat().st_size > 524288: raise ValueError('Файл профилей слишком большой')
+    d=json.loads(path.read_text())
+    if not isinstance(d,dict) or d.get('schema')!=1 or not isinstance(d.get('profiles'),dict) or len(d['profiles'])>128: raise ValueError('Неизвестный формат профилей')
+    return {validname(k):checked(v) for k,v in d['profiles'].items()}
+def save_profile(name, profile, path=None):
+    path=Path(path) if path else profile_path()
+    d=load_profiles(path)
+    name=validname(name); d[name]=checked(profile)
+    if len(d)>128: raise ValueError('Не больше 128 профилей')
+    path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix='.profiles-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            json.dump(dict(schema=1,profiles=d),f,ensure_ascii=False,indent=2); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    return d
+def decode_status(obj, *, simulated=False):
+    if not isinstance(obj,dict) or obj.get('ok') is not True: raise ValueError('Нет достоверного ответа')
+    if obj.get('mode') != ('simulated' if simulated else 'hardware'): raise ValueError('Неожиданный режим транспорта')
+    if obj.get('transport')!='receiver' or obj.get('model_id') not in (2349,1755): raise ValueError('Модель приёмника не подтверждена')
+    return obj
+def node(path):
+    return isinstance(path,str) and bool(re.fullmatch(r'/dev/hidraw[0-9]+',path))
+def cli(args):
+    binary=shutil.which('aj159ctl')
+    if not binary:
+        raise RuntimeError('Не найден aj159ctl. Установи пакет с CLI или открой деморежим.')
+    result=subprocess.run([binary,*args],capture_output=True,timeout=12,text=True,encoding='utf-8',errors='replace',check=False)
+    try: data=json.loads(result.stdout)
+    except (ValueError,TypeError):
+        try: data=json.loads(result.stderr)
+        except (ValueError,TypeError): raise RuntimeError('aj159ctl не вернул JSON ('+str(result.returncode)+')')
+    if not isinstance(data,dict) or result.returncode or data.get('ok') is not True:
+        raise RuntimeError(str(data.get('error','Ошибка устройства'))[:380] if isinstance(data,dict) else 'Ошибка протокола CLI')
+    return data
+def eligible_devices(result):
+    if not isinstance(result,dict) or result.get('ok') is not True or not isinstance(result.get('devices'),list): return []
+    seen=set(); devices=[]
+    for d in result['devices']:
+        if not isinstance(d,dict) or not node(d.get('path')) or d['path'] in seen: continue
+        if d.get('transport')!='receiver' or str(d.get('pid','')).lower() not in ('5007','0x5007') or str(d.get('revision','')).lower() not in ('0300','0x0300'): continue
+        seen.add(d['path']); devices.append(d)
+    return devices
+def read_device(path):
+    if not node(path): raise ValueError('Сначала выбери приёмник')
+    return decode_status(cli(['--device',path,'status']))
+def write_setting(path, field, value, previous):
+    if not node(path): raise ValueError('Недостоверный путь')
+    decode_status(previous)
+    v=checked(dict(checked(DEFAULT),**{field:value})) if field in ('dpi','rate') else None
+    if v is None: raise ValueError('Нет подтверждённого транспорта для этой функции')
+    now=read_device(path)
+    if any(now.get(k)!=previous.get(k) for k in ('model_id','profile','active_slot')): raise ValueError('Изменилось устройство или активный профиль. Прочитай его заново.')
+    reply=cli(['--device',path,'set',field,str(v[field]),'--apply'])
+    # Never announce verification from the write ACK alone.
+    updated=read_device(path)
+    return updated, updated.get('dpi' if field=='dpi' else 'rate_hz')==value
+
+def sync_clock(path, previous, clock=None):
+    from datetime import datetime
+    if not node(path): raise ValueError('Сначала выбери док')
+    decode_status(previous)
+    if previous.get('dock_model_id')!=1759 or previous.get('clock_write') is not True:
+        raise ValueError('Синхронизация часов для этой ревизии не подтверждена.')
+    now=read_device(path)
+    if now['model_id'] != previous['model_id'] or now.get('dock_model_id') != 1759 or now.get('clock_write') is not True:
+        raise ValueError('Изменилось устройство или возможность синхронизации.')
+    at=(clock or datetime.now()).strftime('%Y-%m-%dT%H:%M:%S')
+    ack=cli(['--device',path,'set','clock',at,'--apply'])
+    if ack.get('mode')!='hardware' or ack.get('operation')!='sent_unverified':
+        raise ValueError('Неизвестный ответ. Проверь часы на доке; не повторяй автоматически.')
+    return at

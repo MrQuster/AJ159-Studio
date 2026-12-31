@@ -1,0 +1,7 @@
+/backend/target/
+/src/
+/pkg/
+/*.pkg.tar.*
+**/__pycache__/
+*.py[cod]
+/.SRCINFO
