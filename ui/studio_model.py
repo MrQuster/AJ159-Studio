@@ -84,14 +84,22 @@ def read_device(path):
 def write_setting(path, field, value, previous):
     if not node(path): raise ValueError('Недостоверный путь')
     decode_status(previous)
-    v=checked(dict(checked(DEFAULT),**{field:value})) if field in ('dpi','rate') else None
-    if v is None: raise ValueError('Нет подтверждённого транспорта для этой функции')
+    values={'lod':(0,1,2),'angle':(0,1),'debounce':tuple(range(2,11)),'ripple':(0,1)}
+    if field in ('dpi','rate'):
+        checked(dict(checked(DEFAULT),**{field:value}))
+    elif field in values:
+        if type(value) is not int or value not in values[field] or type(previous.get(field)) is not int or previous[field] not in values[field]:
+            raise ValueError('Нет подтверждённой настройки сенсора')
+    else: raise ValueError('Нет подтверждённого транспорта для этой функции')
     now=read_device(path)
     if any(now.get(k)!=previous.get(k) for k in ('model_id','profile','active_slot')): raise ValueError('Изменилось устройство или активный профиль. Прочитай его заново.')
-    reply=cli(['--device',path,'set',field,str(v[field]),'--apply'])
+    # Revalidate that advanced option remains understood before writing it.
+    if field in values and (type(now.get(field)) is not int or now[field] not in values[field]):
+        raise ValueError('Значение сенсора больше не подтверждается.')
+    reply=cli(['--device',path,'set',field,str(value),'--apply'])
     # Never announce verification from the write ACK alone.
     updated=read_device(path)
-    return updated, updated.get('dpi' if field=='dpi' else 'rate_hz')==value
+    return updated, updated.get('rate_hz' if field=='rate' else field)==value
 
 def sync_clock(path, previous, clock=None):
     from datetime import datetime
@@ -107,3 +115,31 @@ def sync_clock(path, previous, clock=None):
     if ack.get('mode')!='hardware' or ack.get('operation')!='sent_unverified':
         raise ValueError('Неизвестный ответ. Проверь часы на доке; не повторяй автоматически.')
     return at
+
+def dock_status(path):
+    if not node(path): raise ValueError('Выбери приёмник')
+    d=cli(['--device',path,'dock-status'])
+    if d.get('mode')!='hardware' or d.get('dock_model_id') not in (1759,2350):
+        raise ValueError('Модель дока не подтверждена')
+    return d
+
+def preferred_receiver(devices, previous):
+    paths=[d['path'] for d in devices]
+    return previous if previous in paths else paths[0] if len(paths)==1 else None
+
+def reconnect_delay(failures, healthy=False):
+    """Milliseconds; single timer, 2→4→8→16→30s for unavailable device."""
+    return 12000 if healthy else min(30000,2000*(2**min(4,max(0,int(failures)-1))))
+
+def probe_receiver(previous=None, *, only_selected=False):
+    """Read-only topology and device status. Mouse and dock availability independent."""
+    devices=eligible_devices(cli(['discover']))
+    paths=[d['path'] for d in devices]
+    path=(previous if previous in paths else None) if only_selected else preferred_receiver(devices,previous)
+    result=dict(nodes=devices,path=path,state=None,dock=None,mouse_error=None,dock_error=None)
+    if not path:return result
+    try:result['dock']=dock_status(path)
+    except (RuntimeError,ValueError,OSError,subprocess.SubprocessError) as e:result['dock_error']=str(e)
+    try:result['state']=read_device(path)
+    except (RuntimeError,ValueError,OSError,subprocess.SubprocessError) as e:result['mouse_error']=str(e)
+    return result

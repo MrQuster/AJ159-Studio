@@ -109,6 +109,17 @@ class DockTest(unittest.TestCase):
         Image.new('RGBA',(200,100),(255,0,0,255)).save(self.p)
         frames,meta=dock._load_media(self.p)
         self.assertEqual(frames[0].getbbox(),(0,32,128,96));self.assertEqual(meta['source_width'],200)
+    def test_native_picture_cli(self):
+        import shutil
+        if not shutil.which("aj159ctl"):
+            self.skipTest("native backend not on PATH")
+        for model in (1759,2350):
+            d=dock.upload_media(None,self.animated(),model,simulate=True)
+            self.assertEqual((d["mode"],d["operation"],d["frames"],d["data_packets"]),("simulated","simulated",2,2))
+        d=dock.upload_media(None,self.p,1759,slot=5,simulate=True)
+        self.assertEqual((d["frames"],d["data_packets"]),(1,1))
+        with self.assertRaises(ValueError):dock.upload_media("/dev/hidraw1",self.p,1770)
+        with self.assertRaises(ValueError):dock.upload_media("/dev/sda",self.p,1759)
     def test_bad_inputs(self):
         with self.assertRaises(ValueError): dock._plan(self.p,0)
         with self.assertRaises(ValueError): dock._plan(self.animated(),2)

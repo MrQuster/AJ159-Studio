@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """AJ159 Studio • Native GTK 3 shell. No shell commands and no automatic writes."""
 from __future__ import annotations
-import argparse, functools, importlib, json, os, shutil, subprocess, sys, tempfile, threading
+import argparse, functools, importlib, json, os, shlex, shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
 from studio_model import (DEFAULT,RATES,BUTTONS,ACTIONS,KEYS,checked,save_profile,load_profiles,
-                          cli,eligible_devices,read_device,write_setting,sync_clock,node)
+                          cli,eligible_devices,read_device,write_setting,sync_clock,node,dock_status,probe_receiver,reconnect_delay)
+import app_updates
 BASE=Path(__file__).resolve().parent
 PAGES=(('overview','Обзор','input-mouse-symbolic'),('sensor','Сенсор','preferences-system-symbolic'),
        ('buttons','Кнопки и макрос','input-keyboard-symbolic'),('profiles','Профили','folder-symbolic'),
-       ('dock','Док и экран','video-display-symbolic'),('firmware','Прошивки','changes-prevent-symbolic'))
+       ('dock','Док и экран','video-display-symbolic'),('firmware','Прошивки','changes-prevent-symbolic'),('updates','Обновления','software-update-available-symbolic'))
 NAMES={'middle':'Колесо (нажатие)','back':'Боковая · назад','forward':'Боковая · вперёд'}
 LABELS={'default':'По умолчанию','middle':'Средний клик','back':'Назад','forward':'Вперёд','dpi_cycle':'Следующий DPI','macro':'Локальный макрос'}
 def arguments(argv=None):
@@ -57,13 +58,15 @@ def clear(w):
 class Studio:
     def __init__(self,sim=False):
         self.win=Gtk.Window(title='AJ159 Studio'); self.win.set_default_size(930,665)
-        self.win.set_size_request(700,480); self.win.connect('destroy',self.close)
+        self.win.set_size_request(700,480); self.win.connect('destroy',self.close); self.win.connect('delete-event',self.before_close)
         self.mode='demo' if sim else 'live'; self.active=None; self.busy=False; self.closed=False
-        self.path=None; self.nodes=[]; self.state=None; self.page='overview'
+        self.path=None; self.nodes=[]; self.state=None; self.dock_state=None; self.page='overview'
+        self.auto_enabled=not sim; self.poll_id=None; self.failures=0; self.dialog_depth=0; self.transfer_busy=False
+        self.app_release=None; self.app_downloaded=None; self.update_message='Проверка не выполнялась.'
         self.draft=checked(DEFAULT); self.profile='Новый профиль'; self.valid_profiles={}
         self.image_source=None; self.media=None; self.media_info=None; self.tmp=tempfile.TemporaryDirectory(prefix='aj159-ui-')
         self.fw={}; self.message='Деморежим: образец, без записи на USB.' if sim else 'Для чтения настроек выбери приёмник.'
-        self.simstate=dict(dpi=1200,dpi_y=1200,active_slot=2,rate_hz=1000,profile=1,battery_pct=73,mode='simulated')
+        self.simstate=dict(dpi=1200,dpi_y=1200,active_slot=2,rate_hz=1000,profile=1,battery_pct=73,mode='simulated',lod=0,angle=0,debounce=4,ripple=0)
         if sim:self.draft['dpi']=self.simstate['dpi']
         root=cls(box(True,0),'bg'); self.win.add(root); body=add(root,box(False,0),True)
         rail=cls(box(True,10),'rail'); rail.set_size_request(180,-1); add(body,rail)
@@ -74,71 +77,130 @@ class Studio:
             b.add(layout); b.connect('clicked',lambda _,name=k:self.navigate(name)); add(rail,cls(b,'nav')); self.menu[k]=b
         add(rail,box(),True); add(rail,Gtk.Separator()); add(rail,text('Режим работы','fine'))
         self.mode_btn=add(rail,button('Деморежим',self.toggle_mode))
+        self.auto_btn=add(rail,button('Автоподключение',self.toggle_auto))
         sc=Gtk.ScrolledWindow(); sc.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC); add(body,sc,True)
         self.content=box(True,15); self.content.set_border_width(22); sc.add(self.content)
         self.status=add(root,cls(text(self.message,wrap=True),'status')); self.refresh()
-        if not sim: GLib.idle_add(lambda:(self.discover(),False)[1])
+        if not sim:self.schedule_auto(150)
+    def before_close(self,*a):
+        if self.busy:
+            self.notice('Дождись завершения текущей операции перед закрытием.')
+            return True
+        return False
     def close(self,*a):
-        self.closed=True; self.tmp.cleanup(); Gtk.main_quit()
+        self.closed=True; self.cancel_poll(); self.tmp.cleanup(); Gtk.main_quit()
     def notice(self,s):
         self.message=str(s); self.status.set_text(self.message)
     def busywork(self,worker,done):
         if self.busy: self.notice('Текущая операция ещё не завершена.'); return
-        self.busy=True; self.mode_btn.set_sensitive(False)
+        self.busy=True; self.mode_btn.set_sensitive(False); self.auto_btn.set_sensitive(False)
         def run():
             try: result,err=worker(),None
             except Exception as e: result,err=None,str(e)
             def finish():
                 if not self.closed:
-                    self.busy=False; self.mode_btn.set_sensitive(True)
+                    self.busy=False; self.mode_btn.set_sensitive(True); self.auto_btn.set_sensitive(self.mode=='live')
                     done(result,err)
                 return False
             GLib.idle_add(finish)
         threading.Thread(target=run,daemon=True).start()
     def navigate(self,p): self.page=p; self.refresh()
+    def cancel_poll(self):
+        if self.poll_id is not None:
+            GLib.source_remove(self.poll_id); self.poll_id=None
+    def schedule_auto(self,delay=None):
+        self.cancel_poll()
+        if self.closed or self.mode!='live' or not self.auto_enabled:return
+        def tick():
+            self.poll_id=None
+            if self.busy or self.dialog_depth:
+                self.schedule_auto(1000)
+            else:self.probe(automatic=True)
+            return False
+        self.poll_id=GLib.timeout_add(delay if delay is not None else reconnect_delay(self.failures,bool(self.state and self.dock_state)),tick)
+    def toggle_auto(self):
+        if self.busy or self.mode!='live':return
+        self.auto_enabled=not self.auto_enabled
+        self.failures=0
+        self.notice('Автоподключение включено.' if self.auto_enabled else 'Автоподключение отключено. Текущий сеанс можно завершить вручную.')
+        self.refresh(); self.schedule_auto(100)
+    def disconnect(self):
+        if self.busy:return
+        self.auto_enabled=False; self.cancel_poll(); self.state=None; self.dock_state=None
+        self.notice('Отключено от настроек устройства. Автоподключение приостановлено.'); self.refresh()
     def toggle_mode(self):
         if self.busy:return
+        self.cancel_poll()
         self.mode='live' if self.mode=='demo' else 'demo'
-        # Never reuse simulated status or its path as a live device selection.
-        self.state=None; self.path=None; self.nodes=[]
-        self.notice('Деморежим: USB не используется.' if self.mode=='demo' else 'Демо отключено. Устройство не выбрано.')
-        self.refresh()
-        if self.mode=='live': self.discover()
+        self.state=None; self.dock_state=None; self.path=None; self.nodes=[]; self.failures=0; self.auto_enabled=self.mode=='live'
+        self.notice('Деморежим: USB не используется.' if self.mode=='demo' else 'Демо отключено. Поиск приёмника.')
+        self.refresh(); self.schedule_auto(100)
     def discover(self):
         if self.mode!='live' or self.busy:return
-        self.state=None; self.nodes=[]; self.path=None; self.refresh(); self.notice('Ищу совместимые приёмники…')
+        self.notice('Ищу совместимые приёмники…')
         def finish(result,err):
             self.nodes=[] if err else eligible_devices(result)
-            if len(self.nodes)==1:self.path=self.nodes[0]['path']
-            self.notice(err or ('Выбери «Прочитать», чтобы проверить устройство.' if self.nodes else 'Совместимый приёмник не найден. Данные не отправлялись.'))
+            if not any(d['path']==self.path for d in self.nodes):
+                self.path=self.nodes[0]['path'] if len(self.nodes)==1 else None
+                self.state=None; self.dock_state=None
+            self.notice(err or ('Выбери приёмник и нажми «Подключить».' if self.nodes else 'Совместимый приёмник не найден.'))
             self.refresh()
         self.busywork(lambda:cli(['discover']),finish)
-    def connect(self):
-        if self.mode!='live' or self.busy or not node(self.path):return
-        path=self.path; self.notice('Читаю настройки выбранного приёмника…')
+    def probe(self,automatic=False):
+        if self.mode!='live' or self.busy:return
+        previous=self.path
+        if not automatic and not node(previous):return
+        if not automatic or not (self.state or self.dock_state):self.notice('Читаю состояние приёмника…')
+        old=(self.nodes,self.path,self.state,self.dock_state)
         def done(obj,err):
-            if path!=self.path:return
-            self.state=None if err else obj
-            self.notice(err or 'Настройки прочитаны. Ничего не изменено.'); self.refresh()
-        self.busywork(lambda:read_device(path),done)
+            if err:
+                self.nodes=[]; self.path=None; self.state=None; self.dock_state=None
+                self.failures+=1; self.notice(err)
+            else:
+                self.nodes=obj['nodes'];self.path=obj['path'];self.state=obj['state'];self.dock_state=obj['dock']
+                self.failures=0 if self.state and self.dock_state else self.failures+1
+                if self.state and self.dock_state:status='Мышь и док доступны.'
+                elif self.state:status='Мышь доступна. Док: '+str(obj.get('dock_error') or 'не подтверждён')
+                elif self.dock_state:status='Док доступен. Мышь: '+str(obj.get('mouse_error') or 'не подключена')
+                elif self.nodes and not self.path:status='Выбери один из совместимых приёмников.'
+                else:status=(obj.get('mouse_error') or obj.get('dock_error') or 'Ожидаю совместимый приёмник.')
+                if not automatic or old!=(self.nodes,self.path,self.state,self.dock_state):self.notice(status)
+            # Don't rebuild inactive settings forms every time battery telemetry changes.
+            current=(self.nodes,self.path,self.state,self.dock_state)
+            old_nodes,old_path,old_mouse,old_dock=old
+            relevant=(old_path!=self.path or bool(old_mouse)!=bool(self.state) or old_dock!=self.dock_state)
+            if self.page=='sensor':
+                trim=lambda d:{k:v for k,v in (d or {}).items() if k!='battery_pct'}
+                relevant=relevant or trim(old_mouse)!=trim(self.state)
+            if not automatic or (self.page=='overview' and old!=current) or relevant:self.refresh()
+            self.schedule_auto()
+        self.busywork(lambda:probe_receiver(previous,only_selected=not automatic),done)
+    def connect(self):self.probe()
     def toggle_device(self,cb):
+        if self.busy:return
         new=cb.get_active_id()
-        if new!=self.path:self.path=new; self.state=None; self.refresh()
+        if new!=self.path:
+            self.path=new; self.state=None; self.dock_state=None; self.refresh();self.schedule_auto(150)
     @property
     def live(self):return bool(self.mode=='live' and self.state and self.path)
-    def apply(self,field):
+    @property
+    def dock_live(self):return bool(self.mode=='live' and self.dock_state and self.path)
+    def apply(self,field,selected=None):
         if self.busy:return
-        val=self.draft[field]; name='DPI' if field=='dpi' else 'частоту опроса'
+        val=self.draft[field] if selected is None else selected
+        name={'dpi':'DPI','rate':'частоту опроса','lod':'LOD','angle':'коррекцию угла','debounce':'антидребезг','ripple':'сглаживание'}[field]
         if self.mode=='demo':
-            self.simstate['dpi' if field=='dpi' else 'rate_hz']=val
+            self.simstate['rate_hz' if field=='rate' else field]=val
             if field=='dpi':self.simstate['dpi_y']=val
             self.notice(f'В примере установлено {val}. На устройство ничего не отправлялось.'); self.refresh(); return
         if not self.live:return
         dlg=Gtk.MessageDialog(transient_for=self.win,modal=True,message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE,text=f'Изменить {name} на {val}?')
-        dlg.format_secondary_text(f'Устройство: {self.path}. '+('В активной ступени изменятся обе оси X и Y.' if field=='dpi' else 'Изменится частота в активном профиле.')+' Остальные настройки черновика не отправляются.')
+        dlg.format_secondary_text(f'Устройство: {self.path}. '+('В активной ступени изменятся обе оси X и Y.' if field=='dpi' else 'Изменится одна настройка активного профиля.')+' Остальные настройки черновика не отправляются.')
         dlg.add_button('Отмена',Gtk.ResponseType.CANCEL); dlg.add_button('Записать',Gtk.ResponseType.YES); dlg.set_default_response(Gtk.ResponseType.CANCEL)
-        result=dlg.run(); dlg.destroy()
-        if result!=Gtk.ResponseType.YES:return
+        self.dialog_depth+=1
+        try:result=dlg.run()
+        finally:self.dialog_depth-=1;dlg.destroy()
+        if result!=Gtk.ResponseType.YES or self.busy:return
         path=self.path; prior=self.state
         def done(res,err):
             if path!=self.path:return
@@ -154,9 +216,10 @@ class Studio:
             if k==self.page:cls(b,'active')
             else:b.get_style_context().remove_class('active')
         self.mode_btn.set_label('Выйти из демо' if self.mode=='demo' else 'Деморежим')
+        self.auto_btn.set_label('Автоподкл.: вкл.' if self.auto_enabled else 'Автоподкл.: выкл.');self.auto_btn.set_sensitive(self.mode=='live' and not self.busy)
         heading=add(self.content,box(False,9)); add(heading,text('Устройства  /  AJ159 Apex','muted'),True)
-        badge=cls(text('Демо · без USB' if self.mode=='demo' else ('Настройки прочитаны' if self.live else 'Не подключено')),'chip')
-        if not self.live:cls(badge,'warn')
+        badge=cls(text('Демо · без USB' if self.mode=='demo' else ('Мышь и док' if self.live and self.dock_live else ('Мышь подключена' if self.live else ('Док подключён' if self.dock_live else 'Не подключено')))),'chip')
+        if not (self.live or self.dock_live):cls(badge,'warn')
         add(heading,badge)
         getattr(self,'show_'+self.page)(); self.content.show_all()
     def heading(self,title,subtitle):
@@ -198,7 +261,7 @@ class Studio:
         else:
             r=add(p,box(False,7))
             cb=combo([(d['path'],d['path']+' · '+str(d['pid'])+' / '+str(d['revision'])) for d in self.nodes],self.path)
-            cb.connect('changed',self.toggle_device); add(r,cb,True); add(r,button('Обновить',self.discover)); add(r,button('Прочитать',self.connect if self.path else None,'accent'))
+            cb.connect('changed',self.toggle_device); add(r,cb,True); add(r,button('Обновить',self.discover)); add(r,button('Отключить' if (self.live or self.dock_live) else 'Подключить',self.disconnect if (self.live or self.dock_live) else (self.connect if self.path else None),'accent'))
     def show_sensor(self):
         self.heading('Сенсор','Настройки изменяются только после подтверждения.')
         p=self.panel('Чувствительность и опрос')
@@ -217,9 +280,18 @@ class Studio:
             self.line(p,title,group,hint+' · '+desc)
             if key=='dpi':add(p,Gtk.Separator())
         q=self.panel('Расширенные параметры')
-        for label in ('LOD (высота отрыва)','Коррекция угла','Антидребезг и режим сенсора'):
-            self.line(q,label,text('Недоступно','muted'))
-        add(q,text('Параметры этой ревизии не подтверждены.','fine'))
+        for key,label,opts in [
+            ('lod','LOD (высота отрыва)',[(0,'Низкая'),(1,'Средняя'),(2,'Высокая')]),
+            ('angle','Коррекция угла',[(0,'Выкл.'),(1,'Вкл.')]),
+            ('debounce','Антидребезг',[(n,f'{n} мс') for n in range(2,11)]),
+            ('ripple','Сглаживание',[(0,'Выкл.'),(1,'Вкл.')])]:
+            actual=read.get(key); names=dict(opts)
+            if type(actual) is int and actual in names and (self.live or self.mode=='demo'):
+                c=combo(opts,actual); row=box(False,6);add(row,c)
+                add(row,button('В демо' if self.mode=='demo' else 'Применить',lambda k=key,w=c:self.apply(k,int(w.get_active_id())),'accent'))
+                self.line(q,label,row,'Сейчас: '+names[actual])
+            else:self.line(q,label,text('Не подтверждено','muted'))
+        self.line(q,'Режим энергопотребления',text('Недоступно','muted'))
     def show_buttons(self):
         self.heading('Кнопки и макрос','Локальный редактор. Запись на мышь недоступна.')
         p=self.panel('Назначения')
@@ -271,7 +343,10 @@ class Studio:
     def confirm(self,title,explain):
         dlg=Gtk.MessageDialog(transient_for=self.win,modal=True,message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE,text=title)
         dlg.format_secondary_text(explain); dlg.add_button('Отмена',Gtk.ResponseType.CANCEL); dlg.add_button('Продолжить',Gtk.ResponseType.OK)
-        dlg.set_default_response(Gtk.ResponseType.CANCEL); result=dlg.run(); dlg.destroy(); return result==Gtk.ResponseType.OK
+        dlg.set_default_response(Gtk.ResponseType.CANCEL); self.dialog_depth+=1
+        try:result=dlg.run()
+        finally:self.dialog_depth-=1;dlg.destroy()
+        return result==Gtk.ResponseType.OK
     def show_dock(self):
         self.heading('Док и экран','Подготовка медиа для экрана 128 × 128.')
         p=self.panel('Изображение','PNG и GIF · предпросмотр без USB')
@@ -289,8 +364,12 @@ class Studio:
         add(info,button('Открыть GIF или PNG…',self.import_media))
         add(info,button('Экспортировать копию…',self.export_media if self.media else None))
         add(info,button('Проверить передачу без USB',self.simulate_media if self.media else None))
-        add(p,button('Передать на док · недоступно'))
-        add(p,text('Протокол передачи анимаций для этой ревизии не подтверждён. В устройство ничего не загружается.','fine',True))
+        slot_count=1 if self.media_info and self.media_info.get('frames',1)>1 else 5
+        self.slot_choice=combo([(n,str(n)) for n in range(1,slot_count+1)],1)
+        row=add(p,box(False,8));add(row,text('Ячейка'));add(row,self.slot_choice)
+        enabled=bool(self.can_upload and self.media)
+        add(row,button('Передать на док',self.upload_picture if enabled else None,'accent'),True)
+        add(p,text('Экспериментальная передача, с заменой выбранной ячейки. Результат проверяется на дисплее.' if self.can_upload else 'Передача доступна только после чтения совместимого дока.','fine',True))
         q=self.panel('Подсветка и часы')
         self.line(q,'Цвет в профиле',self.color_picker(),'Только локальный образец, не чтение и не запись RGB.')
         self.line(q,'Часы дока',button('Синхронизировать…',self.dock_clock if self.can_sync_clock else None),'Только для подтверждённого дока 1759. Проверь время на самом доке.')
@@ -312,7 +391,10 @@ class Studio:
             dlg.set_do_overwrite_confirmation(True); dlg.set_current_name('aj159-dock-preview.gif')
         else:
             f=Gtk.FileFilter(); f.set_name('GIF / PNG'); f.add_mime_type('image/gif'); f.add_mime_type('image/png'); dlg.add_filter(f)
-        result=dlg.run(); path=dlg.get_filename(); dlg.destroy(); return path if result==Gtk.ResponseType.OK else None
+        self.dialog_depth+=1
+        try:result=dlg.run(); path=dlg.get_filename()
+        finally:self.dialog_depth-=1;dlg.destroy()
+        return path if result==Gtk.ResponseType.OK else None
     def import_media(self):
         if self.busy:return
         path=self.choose('Изображение для дока')
@@ -331,6 +413,25 @@ class Studio:
             self.image_source=path; self.media,self.media_info=result
             self.notice('Локальная копия готова; на док ничего не отправлено.'); self.refresh()
         self.busywork(work,done)
+    @property
+    def can_upload(self):
+        return bool(self.dock_live and self.dock_state.get('picture_upload') is True and self.dock_state.get('dock_model_id') in (1759,2350))
+    def upload_picture(self):
+        if self.busy or not self.can_upload or not self.media:return
+        path=self.path;dock_id=self.dock_state['dock_model_id'];media=self.media;slot=int(self.slot_choice.get_active_id() or 1)
+        if not self.confirm('Заменить изображение в доке?',f'Ячейка {slot}. Экспериментальная передача может заменить её содержимое. Закрой официальный софт и не отключай USB. Проверь результат на экране дока.'):return
+        def work():
+            now=dock_status(path)
+            if now.get('dock_model_id')!=dock_id or now.get('picture_upload') is not True:raise ValueError('Возможность дока изменилась.')
+            dock=importlib.import_module('aj159_dock')
+            return dock.upload_media(path,media,dock_id,slot=slot,simulate=False)
+        def done(data,err):
+            self.transfer_busy=False
+            if err:self.notice('Передача не подтверждена. Проверь экран; не повторяй автоматически. '+err)
+            elif isinstance(data,dict) and data.get('operation')=='sent_unverified':
+                self.notice('Изображение отправлено. Сверь результат на экране дока.')
+            else:self.notice('Неожиданный ответ. Проверь экран, не повторяй передачу автоматически.')
+        self.transfer_busy=True; self.notice('Передаю изображение. Не отключай док…');self.busywork(work,done)
     def simulate_media(self):
         if self.busy or not self.media:return
         media=self.media
@@ -354,6 +455,51 @@ class Studio:
                 if os.path.exists(tmp):os.unlink(tmp)
             self.notice('Копия сохранена: '+path)
         except OSError as e:self.notice('Ошибка сохранения: '+str(e))
+    def show_updates(self):
+        self.heading('Обновления приложения','Новые версии программы с GitHub. Прошивки мыши и дока здесь не меняются.')
+        p=self.panel('AJ159 Studio')
+        self.line(p,'Установленная версия',text(app_updates.VERSION,'mono'))
+        self.line(p,self.update_message,button('Проверить',self.check_app_update,'accent'))
+        if self.app_release:
+            r=self.app_release
+            self.line(p,'Последний релиз',text(r.tag,'mono'))
+            if r.latest and r.package:
+                self.line(p,'Пакет Arch Linux x86_64',button('Скачать пакет…',self.download_app_update if app_updates.is_arch() else None,'accent'),r.package.name)
+                if not app_updates.is_arch():add(p,text('Скачивание управляется только в Arch Linux x86_64.','fine'))
+            notes=Gtk.Expander(label='Заметки к релизу')
+            view=Gtk.TextView();view.set_editable(False);view.set_cursor_visible(False);view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            view.get_buffer().set_text(r.notes or 'Нет заметок.')
+            sc=Gtk.ScrolledWindow();sc.set_size_request(-1,140);sc.add(view);notes.add(sc);add(p,notes)
+        if self.app_downloaded:
+            f=self.app_downloaded
+            q=self.panel('Пакет скачан и проверен','SHA-256 файла совпал с метаданными GitHub и опубликованным SHA256SUMS. Подпись издателя не проверяется. Установка не запускалась.')
+            add(q,text(str(f),'muted',True))
+            command='sudo pacman -U -- '+shlex.quote(str(f))
+            self.line(q,'Установка через терминал',button('Скопировать команду',lambda:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(command,-1)))
+            add(q,text(command,'mono',True))
+    def check_app_update(self):
+        if self.busy:return
+        self.notice('Проверяю публичный релиз GitHub…')
+        def done(release,err):
+            self.app_release=release; self.app_downloaded=None
+            self.update_message=('Не удалось проверить: '+err[:150]) if err else ('Доступно обновление.' if release.latest else 'У тебя актуальная версия или новее.')
+            self.notice(self.update_message);self.refresh()
+        self.busywork(app_updates.latest,done)
+    def download_app_update(self):
+        if self.busy or not self.app_release or not self.app_release.latest or not app_updates.is_arch():return
+        release=self.app_release
+        dlg=Gtk.FileChooserDialog(title='Папка для пакета обновления',transient_for=self.win,action=Gtk.FileChooserAction.SELECT_FOLDER)
+        dlg.add_buttons('Отмена',Gtk.ResponseType.CANCEL,'Скачать',Gtk.ResponseType.OK)
+        self.dialog_depth+=1
+        try:response=dlg.run();folder=dlg.get_filename()
+        finally:self.dialog_depth-=1;dlg.destroy()
+        if response!=Gtk.ResponseType.OK or not folder:return
+        self.notice('Скачиваю и сверяю контрольную сумму…')
+        def done(f,err):
+            if err:self.notice('Пакет не сохранён: '+err)
+            else:self.app_downloaded=f;self.notice('Пакет проверен и сохранён. Установка — вручную.')
+            self.refresh()
+        self.busywork(lambda:app_updates.download(release,Path(folder)/release.package.name),done)
     def show_firmware(self):
         self.heading('Прошивки','Официальные образы для мыши и дока проверяются отдельно.')
         for key,title,desc in [('mouse','Прошивка мыши','Только заводской образ для точной ревизии мыши.'),('dock','Прошивка дока','Радиоприёмник и контроллер дисплея могут обновляться раздельно.')]:

@@ -171,6 +171,10 @@ fn code(rate: u32) -> Option<u8> {
 pub enum Change {
     Dpi(u16),
     Rate(u32),
+    Lod(u8),
+    Angle(u8),
+    Debounce(u8),
+    Ripple(u8),
 }
 impl Change {
     pub fn parse(k: &str, v: &str) -> Result<Self> {
@@ -189,9 +193,17 @@ impl Change {
                 .ok_or_else(|| {
                     "unsupported rate; use 125, 250, 500, 1000, 2000, 4000 or 8000".into()
                 }),
-            _ => Err("only dpi and rate edits are supported".into()),
+            "lod" => parse_bounded(v,0,2).map(Self::Lod),
+            "angle" => parse_bounded(v,0,1).map(Self::Angle),
+            "debounce" => parse_bounded(v,2,10).map(Self::Debounce),
+            "ripple" => parse_bounded(v,0,1).map(Self::Ripple),
+            _ => Err("unsupported sensor setting".into()),
         }
     }
+}
+fn parse_bounded(s:&str,min:u8,max:u8)->Result<u8>{
+    s.parse::<u8>().ok().filter(|v|(*v>=min)&&(*v<=max))
+        .ok_or_else(||format!("setting value outside {min}..{max}"))
 }
 #[derive(Clone, Debug)]
 pub struct State {
@@ -210,6 +222,10 @@ impl State {
     pub fn clock_write(&self) -> bool {
         self.dock_id == 1759
     }
+    pub fn lod(&self)->Option<u8>{(self.b0[52]<=2).then_some(self.b0[52])}
+    pub fn angle(&self)->Option<u8>{(self.b0[53]<=1).then_some(self.b0[53])}
+    pub fn debounce(&self)->Option<u8>{(2..=10).contains(&self.b0[10]).then_some(self.b0[10])}
+    pub fn ripple(&self)->Option<u8>{Some((self.b0[12]>>2)&1)}
     fn new(model_id: u32, dock_id: u16, battery: Option<u8>, b0: Block, b1: Block) -> Result<Self> {
         let slot = b1[2];
         let count = b1[3];
@@ -257,6 +273,19 @@ impl State {
                 b[9] = code(n).ok_or("invalid rate")?;
                 b
             }
+            Change::Lod(n) if n<=2 && self.lod().is_some() => {
+                let mut b=self.b0;b[0]=0x53;b[52]=n;b
+            }
+            Change::Angle(n) if n<=1 && self.angle().is_some()=>{
+                let mut b=self.b0;b[0]=0x53;b[53]=n;b
+            }
+            Change::Debounce(n) if (2..=10).contains(&n) && self.debounce().is_some()=>{
+                let mut b=self.b0;b[0]=0x53;b[10]=n;b
+            }
+            Change::Ripple(n) if n<=1=>{
+                let mut b=self.b0;b[0]=0x53;b[12]=(b[12]&!4)|(n<<2);b
+            }
+            _=>return Err("unknown or out-of-range current sensor value; refusing write".into()),
         };
         checksum(&mut b);
         Ok(b)
@@ -272,7 +301,7 @@ impl State {
                     && expected[1..7] == after.b1[1..7]
                     && expected[8..] == after.b1[8..]
             }
-            Change::Rate(_) => {
+            _ => {
                 self.b1 == after.b1
                     && expected[1..7] == after.b0[1..7]
                     && expected[8..] == after.b0[8..]
@@ -288,6 +317,10 @@ impl State {
                 Change::Rate(n) => {
                     after.rate == n && self.dpi == after.dpi && self.dpi_y == after.dpi_y
                 }
+                Change::Lod(n)=>after.lod()==Some(n),
+                Change::Angle(n)=>after.angle()==Some(n),
+                Change::Debounce(n)=>after.debounce()==Some(n),
+                Change::Ripple(n)=>after.ripple()==Some(n),
             }
     }
 }
@@ -309,6 +342,7 @@ impl Default for Sim {
         let mut b0 = packet(&[0xd3]);
         b0[8] = 1;
         b0[9] = 1;
+        b0[10]=5; b0[52]=1; b0[53]=0; b0[12]=0x19;
         b0[20] = 0xaa;
         let mut b1 = packet(&[0xd4, 1, 2, 6]);
         for i in 0..16 {
@@ -553,7 +587,7 @@ mod test {
             ("dpi", "41999"),
             ("dpi", "42050"),
             ("rate", "6000"),
-            ("lod", "1"),
+            ("lod", "3"),
             ("flash", "1"),
             ("rate", "-1"),
         ] {
@@ -656,5 +690,29 @@ mod role_guards {
         l.io.dock = 2350;
         assert!(l.apply(&s, Change::Dpi(1600)).is_err());
         assert_eq!(l.io.writes, 0);
+    }
+}
+
+#[cfg(test)]
+mod sensor_tests {
+    use super::*;
+    #[test] fn new_fields_preserve_other_bytes_and_confirm(){
+        let mut link=Link{io:Sim::default()};
+        for (change,at,value) in [(Change::Lod(2),52,2),(Change::Angle(1),53,1),(Change::Debounce(8),10,8),(Change::Ripple(1),12,0x1d)]{
+            let before=link.read().unwrap();
+            let after=link.apply(&before,change).unwrap();
+            assert_eq!(after.b0[at],value);
+            for i in 0..64{if i!=at&&i!=7{assert_eq!(after.b0[i],before.b0[i]);}}
+            assert_eq!(after.b1,before.b1);
+        }
+    }
+    #[test] fn unknown_field_and_out_of_range_refused(){
+        for (key,v) in [("lod","3"),("angle","2"),("debounce","1"),("debounce","11"),("ripple","2")] {
+            assert!(Change::parse(key,v).is_err());
+        }
+        let mut sim=Sim::default();sim.b0[52]=9;sim.b0[53]=0xff;sim.b0[10]=20;
+        let mut link=Link{io:sim};let before=link.read().unwrap();
+        for c in [Change::Lod(1),Change::Angle(1),Change::Debounce(5)]{assert!(link.apply(&before,c).is_err());}
+        assert_eq!(link.io.writes,0);
     }
 }

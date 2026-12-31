@@ -16,6 +16,9 @@ def run():
      self.draft['dpi']=2450;self.apply('dpi')
      assert self.simstate['dpi']==2450 and self.mode=='demo' and not self.live
      assert self.path is None
+     self.apply('lod',2); assert self.simstate['lod']==2
+     self.apply('debounce',9);assert self.simstate['debounce']==9
+     self.navigate('updates'); assert self.app_release is None
     except BaseException as e:errors.append(repr(e))
     self.win.destroy();return False
    GLib.timeout_add(190,traverse)
@@ -23,6 +26,6 @@ def run():
  try:ret=s.main(['--simulate'])
  finally:s.Studio=original
  if ret:return ret
- if errors or len(seen)!=6:print(errors,seen,file=sys.stderr);return 1
- print('GTK smoke: all six tabs opened, demo apply verified, no hardware.');return 0
+ if errors or len(seen)!=len(s.PAGES):print(errors,seen,file=sys.stderr);return 1
+ print('GTK smoke: all tabs opened, demo apply verified, no hardware.');return 0
 if __name__=='__main__':sys.exit(run())

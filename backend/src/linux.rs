@@ -154,6 +154,7 @@ pub fn select(mut devices: Vec<Candidate>, path: Option<&str>) -> Result<Candida
 }
 pub struct Linux {
     file: File,
+    candidate: Candidate,
 }
 impl Linux {
     pub fn open(c: &Candidate) -> Result<Self> {
@@ -169,17 +170,11 @@ impl Linux {
         if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 {
             return Err("another local client is using this receiver".into());
         }
-        Ok(Self { file })
+        Ok(Self { file,candidate:c.clone() })
     }
 }
-impl Transport for Linux {
-    fn set(&mut self, b: &Block) -> Result<()> {
-        if !matches!(
-            b[0],
-            0x28 | 0xf1 | 0xf6 | 0xf7 | 0xfc | 0x8f | 0xd3 | 0xd4 | 0x53 | 0x54
-        ) {
-            return Err("not an allowed settings command".into());
-        }
+impl Linux {
+    fn send_feature(&mut self,b:&Block)->Result<()> {
         let mut data = [0u8; 65];
         data[1..].copy_from_slice(b);
         // Linux x86-64 HIDIOCSFEATURE(65), report ID zero followed by 64 bytes.
@@ -193,6 +188,17 @@ impl Transport for Linux {
             ));
         }
         Ok(())
+    }
+}
+impl Transport for Linux {
+    fn set(&mut self,b:&Block)->Result<()> {
+        if !matches!(
+            b[0],
+            0x28 | 0xf1 | 0xf6 | 0xf7 | 0xfc | 0x8f | 0xd3 | 0xd4 | 0x53 | 0x54
+        ) {
+            return Err("not an allowed settings command".into());
+        }
+        self.send_feature(b)
     }
     fn get(&mut self) -> Result<Block> {
         let mut data = [0u8; 65];
@@ -319,5 +325,18 @@ mod sysfs_fixtures {
         }
         fs::write(hid.join("uevent"), "HID_ID=0005:00003151:00005007\n").unwrap();
         assert!(inspect(&root, "hidraw21").is_none());
+    }
+}
+
+impl crate::media::DockTransport for Linux{
+    fn still_connected(&self)->Result<()>{
+        if inspect(Path::new(SYS),&self.candidate.name).as_ref()!=Some(&self.candidate) {
+            return Err("receiver removed or changed".into())
+        }
+        Ok(())
+    }
+    fn picture_set(&mut self,p:&Block)->Result<()>{
+        if !matches!(p[0],0xa5|0x25) {return Err("non-picture command forbidden".into())}
+        self.still_connected()?;self.send_feature(p)
     }
 }

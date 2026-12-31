@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline AJ159 Apex dock media preparation and normal-operation report codecs.
 
-No physical device is opened by this module. See EVIDENCE.md for applicability.
+Physical upload delegates a bounded typed media transaction to aj159ctl, only on explicit apply. See EVIDENCE.md.
 """
 import argparse
 import json
@@ -51,10 +51,10 @@ def battery_percent(report, *, normalized=False):
 
 def capabilities():
     return {"panel":{"width":128,"height":128,"colors":"RGB565","static_slots":5},
-        "preview":True, "animation_simulation":True, "live_upload":False,
-        "clock_codec":True, "battery_codec":True, "live_io_in_this_module":False,
+        "preview":True, "animation_simulation":True, "live_upload":"experimental-explicit",
+        "clock_codec":True, "battery_codec":True, "live_io_in_this_module":False,"native_hardware_delegate":True,
         "dock_rgb_control":False,
-        "reason":"No physical dock attestation or validated upload/readback on this unit. No device writes in this module."}
+        "reason":"Physical upload requires exact supported dock ID and explicit apply. Experimental; visually verify screen afterward."}
 
 def _load_media(path):
     from PIL import Image, ImageOps
@@ -251,20 +251,54 @@ def simulate_transfer(path, slot=1, *, ready=True, model=1759):
     summary=_transfer(io,path,slot)
     return {**summary,"report_stream_sha256":io.digest.hexdigest(),"real_bytes_sent":0}
 
+def upload_media(receiver, image, dock_id, slot=1, *, simulate=False):
+    """Prepare picture pixels and invoke typed backend. Does not pass raw reports.
+    Caller must obtain user confirmation for a real upload; no automatic UI call.
+    """
+    import re,shutil,subprocess
+    if type(dock_id) is not int or dock_id not in (1759,2350):
+        raise ValueError("Unsupported physical dock model")
+    if not simulate and not (isinstance(receiver,str) and re.fullmatch(r"/dev/hidraw[0-9]+",receiver)):
+        raise ValueError("Explicit recognized receiver path required")
+    h,chunks,meta=_plan(image,slot)
+    count=meta["frames"]
+    # Use exact decoded bytes from the validated plan. Only pixel contents cross
+    # the process boundary; Rust independently validates fields and builds reports.
+    body=b"AJ159P"+bytes((slot-1,count,meta["mean_delay_ms"],*meta["rect"]))+b"".join(c[9:9+c[7]] for c in chunks())
+    exe=shutil.which("aj159ctl")
+    if not exe:raise RuntimeError("AJ159 Studio backend aj159ctl is not installed")
+    args=[exe]+(["--simulate"] if simulate else ["--device",receiver,"--apply"])+["upload-picture",str(dock_id)]
+    # No forced subprocess timeout: interrupting a healthy long animation upload
+    # can leave a partial picture. Each USB request is kernel-time-bounded.
+    result=subprocess.run(args,input=body,capture_output=True,check=False)
+    try:d=json.loads(result.stdout)
+    except (ValueError,UnicodeError):raise RuntimeError("No valid picture transport reply; do not retry automatically")
+    if result.returncode or d.get("ok") is not True or d.get("dock_model_id")!=dock_id or d.get("mode")!=("simulated" if simulate else "hardware"):
+        raise RuntimeError(str(d.get("error","Picture upload unconfirmed; check the dock before retrying"))[:400])
+    if d.get("operation")!=("simulated" if simulate else "sent_unverified") or d.get("frames")!=count or d.get("data_packets")!=d.get("expected_packets"):
+        raise RuntimeError("Picture upload incomplete; check the dock")
+    return d
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="cmd",required=True)
     sub.add_parser("capabilities"); clock=sub.add_parser("clock-preview"); clock.add_argument("--at",type=datetime.fromisoformat)
-    for name in ("inspect","prepare","simulate"):
+    for name in ("inspect","prepare","simulate","upload"):
         s=sub.add_parser(name); s.add_argument("image")
         if name=="prepare": s.add_argument("output")
         if name=="simulate": s.add_argument("--slot",type=int,default=1);s.add_argument("--not-ready",action="store_true");s.add_argument("--model",type=int,choices=(1759,2350),default=1759)
+        if name=="upload":
+            s.add_argument("--slot",type=int,default=1);s.add_argument("--model",type=int,required=True)
+            s.add_argument("--device");s.add_argument("--apply",action="store_true");s.add_argument("--simulate",action="store_true")
     a=p.parse_args(argv)
     try:
         if a.cmd=="capabilities": result=capabilities()
         elif a.cmd=="clock-preview": result={"report_hex":clock_report(a.at or datetime.now()).hex(),"real_bytes_sent":0}
         elif a.cmd=="inspect": result=inspect_media(a.image)
         elif a.cmd=="simulate": result=simulate_transfer(a.image,a.slot,ready=not a.not_ready,model=a.model)
+        elif a.cmd=="upload":
+            if a.apply==a.simulate:raise ValueError("Choose explicit --apply (experimental physical write) OR --simulate")
+            result=upload_media(a.device,a.image,a.model,a.slot,simulate=a.simulate)
         else: result=prepare_media(a.image,a.output)
         print(json.dumps(result,ensure_ascii=False))
         return 0

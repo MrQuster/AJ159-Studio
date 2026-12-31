@@ -1,11 +1,10 @@
-# Release verification
+# v0.1.1 release verification
 
-- Offline Rust protocol and CLI tests, Python media, firmware preflight and UI unit tests.
-- Rebuilt dependency-free Rust backend from a fresh source snapshot and checked package identity.
-- GTK interface tested on a virtual X11 display.
-- ALPM package inspected and installed in an isolated test root using pacman 7 / libalpm 15 on Debian x86_64. Files verified against MTREE. Dependencies resolved against Arch repositories during package testing; a complete booted Arch environment was not tested.
-- Dock transfer simulation is memory-only and firmware writes are unavailable.
+- Rust unit/CLI tests and Python dock/transfers, firmware preflight, UI/update/discovery tests.
+- New native media transport tested through a synthetic dock with exact identity/ACK and failure fixtures. No actual hardware traffic during development. Physical sending is experimental and requires explicit confirmation, a compatible USB endpoint and supported dock ID. No image readback; verify manually.
+- Additional sensor controls use manufacturer legacy per-model fields with read-modify-write and readback. Firmware updating remains disabled.
+- GTK interface tested on a virtual X11 display, and installed package entrypoints exercised in simulation.
+- Isolated pacman 7 / libalpm 15 test root on Debian x86_64; package identity and installed file hashes checked, no live sudo or system install. Installer tests use synthetic downloader and package manager to verify success and rejection branches. This does not substitute for a complete running Arch workstation test.
+- Source archive checked against release source files; checksum manifest contains package, source archive and installer digests.
 
-No physical HID device was opened during these checks.
-
-Repeat with `makepkg` or the individual tests in README.md. With the release installed, `python packaging/test-installed.py` checks the installed CLI entrypoints without USB. With a working desktop display, `python ui/test_widgets.py` traverses the interface without USB.
+Repeat with `makepkg` or the commands in README.md. `python packaging/test-installed.py` checks installed command entrypoints without USB. On a graphical display `python ui/test_widgets.py` visits the screens without USB in isolated demo mode.

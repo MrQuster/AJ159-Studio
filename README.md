@@ -6,16 +6,10 @@ A native Linux control panel for the AJAZZ AJ159 Apex mouse and its 8K receiver 
 
 ## Install on Arch Linux x86_64
 
-Install in one command. The script checks both the pinned installer and package SHA-256 before asking for pacman approval:
+The [v0.1.1 release](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.1) includes a one-command installer with pinned SHA-256 checks. Alternatively, download the Arch package and install it:
 
 ```sh
-sh -c 'set -eu; f=$(mktemp); cleanup() { rm -f -- "$f"; }; trap cleanup EXIT; curl --proto "=https" --proto-redir "=https" -fsSL https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.0/install.sh -o "$f"; printf "%s  %s\n" 82409c21b075f8eca45dc2c9adc35e37892604776dc2b63a508d66d0592068f6 "$f" | sha256sum --check --strict; sh "$f"'
-```
-
-Alternatively, download the [Arch package](https://github.com/MrQuster/AJ159-Studio/releases/tag/v0.1.0):
-
-```sh
-sudo pacman -U ./aj159-studio-0.1.0-2-x86_64.pkg.tar.zst
+sudo pacman -U ./aj159-studio-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
 Launch AJ159 Studio from your menu or run `aj159-studio`. Reconnect the receiver after installation so its scoped udev rule takes effect. Do not run the GUI as root.
@@ -24,13 +18,15 @@ Launch AJ159 Studio from your menu or run `aj159-studio`. Reconnect the receiver
 
 | Feature | Status |
 | --- | --- |
-| Wireless receiver detection | Passive USB enumeration |
+| Wireless receiver detection | Automatic discovery and guarded status refresh |
 | DPI and polling rate | Guarded read and change with readback |
+| LOD, angle snapping, debounce, ripple correction | Read and guarded change with readback |
+| Application updates | Explicit GitHub release check/download with SHA-256 and approval via pacman |
 | Battery | Read, where supported |
 | Dock clock | Explicit sync on dock ID 1759; verify on the display |
 | Profiles, buttons and macros | Local editing only |
-| Dock GIF/image | 128×128 preview, export and simulated transfer |
-| Live display upload, RGB writes, firmware update | Not supported |
+| Dock GIF/image | 128×128 preview, export, simulation; experimental explicit physical picture upload for dock 1759/2350 |
+| RGB writes, firmware update | Not supported |
 | Bluetooth, wired configuration and other revisions | Not supported |
 
 Supported receiver: `3151:5007`, USB device release `0300`, interface 02. The CLI also checks the descriptor and internal dock/mouse IDs. A shared USB ID is not sufficient.

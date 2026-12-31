@@ -38,6 +38,20 @@ class StudioTests(unittest.TestCase):
    for key in ['firmware','clock','flash']:
     with self.assertRaises(ValueError):m.write_setting(path,key,1,status)
    c.assert_not_called()
+ def test_advanced_whitelist_readback(self):
+  path='/dev/hidraw2';state=dict(ok=True,mode='hardware',transport='receiver',model_id=2349,lod=0,angle=1,debounce=4,ripple=0)
+  for key,value in [('lod',2),('angle',0),('debounce',10),('ripple',1)]:
+   with patch.object(m,'cli',side_effect=[state,{'ok':True},dict(state,**{key:value})]) as c:
+    self.assertTrue(m.write_setting(path,key,value,state)[1])
+    self.assertEqual(c.call_args_list[1].args[0],['--device',path,'set',key,str(value),'--apply'])
+  with patch.object(m,'cli') as c:
+   for key,val in [('lod',3),('angle',True),('debounce',1),('ripple',2)]:
+    with self.assertRaises(ValueError):m.write_setting(path,key,val,state)
+   with self.assertRaises(ValueError):m.write_setting(path,'lod',1,dict(state,lod=None))
+   c.assert_not_called()
+  with patch.object(m,'cli',return_value=dict(state,lod=None)) as c:
+   with self.assertRaises(ValueError):m.write_setting(path,'lod',1,state)
+   self.assertEqual(c.call_count,1)
  def test_clock_explicit_no_readback(self):
   from datetime import datetime
   s=dict(ok=True,mode='hardware',model_id=2349,transport='receiver',dock_model_id=1759,clock_write=True)

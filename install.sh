@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 umask 077
-version=0.1.0-2
-package=aj159-studio-0.1.0-2-x86_64.pkg.tar.zst
-digest=0f059b52153b19a5471d18a649aba05497ce5abe84a7ebe854eafe8b66df48bd
-url="https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.0/$package"
+version=0.1.1-1
+package=aj159-studio-0.1.1-1-x86_64.pkg.tar.zst
+digest=afb3f8563bdd07a672497db20e3b6ae0f464ef43b3be7cda3811b78d727c5804
+url="https://github.com/MrQuster/AJ159-Studio/releases/download/v0.1.1/$package"
 fail() { printf '%s\n' "aj159-studio: $*" >&2; exit 1; }
 [ -r /etc/os-release ] || fail 'unable to identify this distribution'
 . /etc/os-release
